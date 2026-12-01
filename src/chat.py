@@ -7,7 +7,13 @@ from pathlib import Path
 
 
 def has_degenerate_repetition(text):
-    """Conservative heuristic for long verbatim loops, not ordinary short reduplication."""
+    """Flag long verbatim loops or four identical consecutive short lines."""
+    previous, streak = None, 0
+    for line in (line.strip() for line in text.splitlines() if line.strip()):
+        streak = streak + 1 if line == previous else 1
+        previous = line
+        if len(line) >= 2 and streak >= 4:
+            return True
     return any(len(match[0]) >= 32 for match in re.finditer(r'(.{1,16})\1{7,}', text))
 
 

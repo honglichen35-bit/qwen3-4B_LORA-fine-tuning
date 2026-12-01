@@ -132,6 +132,9 @@ def test_repetition_detector_ignores_normal_short_reduplication():
     assert not has_degenerate_repetition('我陪你聊聊，今天发生了什么？')
     assert has_degenerate_repetition('陪你' * 32)
     assert has_degenerate_repetition('我陪你\n' + '陪你' * 32)
+    assert has_degenerate_repetition('\n'.join(['困了'] * 6))
+    assert not has_degenerate_repetition('我困了\n我困了')
+    assert not has_degenerate_repetition('晚安\n好梦\n晚安\n好梦')
 
 
 def test_degenerate_reply_does_not_poison_following_history(tokenizer):

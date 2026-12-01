@@ -235,7 +235,7 @@ conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config co
 
 使用 `/base` 和 `/lora`，分别从空历史问相同的新问题；为减少随机采样影响，分别测试多个问题。若原模型正常、LoRA 重复，优先调查 Adapter、训练数据分布和训练过程；如果两者都重复，进一步比较 System Prompt、Tokenizer/模板、模型文件及数值计算。每次异常后 `/reset`，避免把已退化的上下文继续作为生成条件。
 
-脚本现在会标记长连续重复（启发式检测），展示原回复但不把这轮加入历史；它只能防止异常回复污染后续上下文，不能证明 Adapter 质量已修复。默认不启用重复惩罚，避免更改 baseline 的采样口径。
+脚本现在会标记长连续重复或至少四行连续相同短句（启发式检测），展示原回复但不把这轮加入历史；它只能防止异常回复污染后续上下文，不能证明 Adapter 质量已修复。`degenerate_repetition_detected=false` 也不代表回复质量正常：语义复读可能无法由字符串规则识别。默认不启用重复惩罚，避免更改 baseline 的采样口径。
 
 需要缓解重复时，可另开对话增加 `--repetition-penalty 1.1 --no-repeat-ngram-size 4`。这是解码约束，可能影响正常叠词和回复自然度，需与无约束结果分别报告。`repetition_penalty` 与部分服务框架中的 `presence_penalty` 不是同一个参数，不能直接互换。Loss 下降也不能替代实际生成评测。
 
