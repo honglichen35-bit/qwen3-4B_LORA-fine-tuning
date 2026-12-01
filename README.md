@@ -1,0 +1,208 @@
+# Qwen3-4B LoRA 聊天微调工程
+
+本项目供 Windows 本地开发、Git 同步代码、Linux 单张 RTX 4090 正式训练使用。基础模型固定为 `Qwen/Qwen3-4B`。本地不下载正式模型权重；正式训练入口在 Windows 上拒绝执行。
+
+## 环境和目录
+
+建议 Python 3.12。已固定 Transformers 4.56.2、TRL 0.23.1、PEFT 0.17.1、PyTorch 2.8.0；变更版本后必须重跑测试和 Smoke Test。服务器驱动、GPU、PyTorch CUDA 版本由环境脚本实际检查，不能沿用本地结论。
+
+```text
+configs/        local/server.example.yaml 为可提交模板
+                local.yaml、server.yaml 为忽略的实际配置
+src/            数据、模型、Trainer、逐轮指标、评估
+scripts/        检查、训练、Smoke Test、绘图、评估
+tests/          数据/Mask/Token 加权 Loss 的独立测试
+outputs/        本地检查报告与正式训练产物（忽略）
+logs/           运行日志（忽略）
+cache/          Tokenizer 和 HF 缓存（忽略）
+.env            实际路径（忽略）
+```
+
+所有命令在本工程根目录执行。父目录的 Android 项目与聊天原始数据不属于本 Git 仓库。
+
+## Windows 本地检查
+
+本次已在 `.venv` 安装完整依赖用于 CPU 测试。后续可直接运行 `.venv\Scripts\python.exe`。新环境：
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item configs/local.example.yaml configs/local.yaml
+Copy-Item configs/server.example.yaml configs/server.yaml
+Copy-Item .env.example .env
+```
+
+编辑忽略的 `.env`，将 TRAIN_FILE、VAL_FILE 改成本机真实数据路径。路径建议使用 `/`。环境变量优先于 `.env`。仅检查数据和 Tokenizer 可安装 `requirements-local.txt`；完整 Loss/Trainer 测试和 Smoke Test 需要完整依赖，包括 CPU PyTorch。
+
+```powershell
+python scripts/prepare_tokenizer.py
+$env:TOKENIZER_PATH = Join-Path (Get-Location) 'cache/qwen3-4b-tokenizer'
+$env:HF_HUB_OFFLINE = '1'
+$env:MPLCONFIGDIR = Join-Path (Get-Location) 'cache/matplotlib'
+python scripts/check_environment.py
+python scripts/inspect_dataset.py --config configs/local.yaml
+python scripts/analyze_token_length.py --config configs/local.yaml
+python scripts/verify_assistant_mask.py --config configs/local.yaml
+python scripts/train.py --config configs/local.yaml --preflight-only
+python -m pytest -q
+ruff check src scripts tests
+python -m compileall -q src scripts tests
+python scripts/smoke_test.py --config configs/local.yaml
+```
+
+Tokenizer 下载脚本只请求官方仓库的 metadata 和两个 JSON 文件，按仓库 revision 下载。代理不可用时可尝试 `--no-proxy`。本次网络无法直连 Hugging Face，因此使用已缓存 tokenizer.json，并对照 **Qwen3-4B 官方 LFS SHA256** 验证字节一致；tokenizer_config.json 从 Qwen3-4B 官方完整 JSON 重建。来源、哈希在本地 `cache/qwen3-4b-tokenizer/provenance.json`。模型始终固定为 4B。
+
+Smoke Test 使用随机初始化的微型 Qwen3 架构、公开构造句子，在 CPU 上执行 LoRA、验证、TensorBoard、逐轮产物和恢复测试。临时结果自动清理，不能作为 Qwen3-4B 的训练结果。正式 Loss 文件只在远程真实训练后生成。
+
+## Assistant-only Loss 的实现约定
+
+Qwen3 官方模板没有 `{% generation %}` 标记，因此不能直接依赖 TRL 的原生 `assistant_only_loss=True`。本项目显式预处理标签并使用自定义 Collator，SFTConfig 中 `assistant_only_loss=False` 仅关闭 TRL 原生掩码生成；**实际损失始终只计算 Assistant 回复和其 EOS**。
+
+1. 使用 `apply_chat_template(enable_thinking=False)`，保持官方渲染字节和 Token IDs。
+2. 按角色边界定位每一轮 Assistant 内容；使用 fast tokenizer 的字符 offset 构造标签。
+3. System、User、角色头、padding、空 thinking 脚手架全部标记 `-100`。
+4. 每轮 Assistant 标签必须完整解码回原回复加 EOS；不允许跨角色边界的 Token。
+5. 所有 Assistant 轮次参与；不接受工具调用、reasoning 或注入控制标记。
+6. 超过 max_length 立即失败；无自动截断、过滤或切换全 Token Loss。
+
+官方模板在末轮 Assistant 前会保留空 `<think>…</think>` 脚手架；空脚手架不产生 Loss。推理时也必须传 `enable_thinking=False`。若需要新的数据格式或官方模板改变，先扩展验证和测试。
+
+Train Loss = 当前 Epoch 实际前向计算得到的 Assistant causal NLL 总和 / 有效 Assistant Token 总数。Validation Loss 用相同标签和函数，遍历完整验证集后以 Token 总量加权。训练损失是在参数持续更新时观测，验证损失来自 Epoch 末参数；二者使用相同监督范围，测量时机不同。
+
+梯度累积按整个累积组的有效 Token 总数归一化，包含最后一个不足整组的 Batch。正式配置 Batch 2 × 累积 8，单 GPU 有效 Batch 为 16。Trainer 自带的优化步骤平均 Loss 在日志中重命名为 `optimizer_step_loss` / `trainer_summary_loss`；实验应读取 `epoch_metrics/*` 和 CSV。
+
+## Git 提交
+
+本工程已经初始化独立仓库，未自动 commit 或 push。先完成检查，再提交可审阅代码：
+
+```powershell
+git status --short
+git add .gitignore .env.example requirements.txt requirements-local.txt pytest.ini README.md configs/*.example.yaml src scripts tests
+git diff --cached --stat
+git diff --cached --name-only
+git commit -m "Build Qwen3-4B assistant-only LoRA training project"
+git branch -M main
+git remote add origin <你的私有仓库地址>
+git push -u origin main
+```
+
+只提交代码、文档和配置模板。实际 `.env`、实际配置、JSONL、聊天记录、权重、Checkpoint、输出、缓存均被忽略。后续不要 `git add -f` 这些私密文件。
+
+## Linux RTX 4090 部署
+
+```bash
+git clone <你的私有仓库地址> qwen3_4b_lora_project
+cd qwen3_4b_lora_project
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+# 示例 CUDA 12.8 wheel，须先检查服务器驱动是否兼容。
+nvidia-smi
+python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+python -m pip install -r requirements.txt
+cp configs/server.example.yaml configs/server.yaml
+mkdir -p /srv/private/qwen /srv/cache/huggingface
+```
+
+`nvidia-smi` 的 CUDA Version 是驱动支持上限；`torch.version.cuda` 才是 wheel 使用的 CUDA。若驱动不能支持上述 wheel，选择 [PyTorch 官方安装矩阵](https://pytorch.org/get-started/previous-versions/) 中适配驱动的 2.8.0 wheel，随后重跑检查。无需假设服务器安装了 CUDA Toolkit；若使用自定义 Toolkit，另记录 `nvcc --version`。
+
+在本地终端通过 SCP/SFTP 单独上传数据，替换用户名和主机：
+
+```powershell
+scp "D:/c++项目/手机agent/聊天记录/lora_dataset_output/dataset/train.jsonl" user@host:/srv/private/qwen/train.jsonl
+scp "D:/c++项目/手机agent/聊天记录/lora_dataset_output/dataset/validation.jsonl" user@host:/srv/private/qwen/validation.jsonl
+```
+
+服务器上设置路径，路径需对训练用户可写/可读。可以把 export 写入忽略的 `.env`（不带 export 也可）；避免继承 Windows `.env`。
+
+```bash
+export TRAIN_FILE=/srv/private/qwen/train.jsonl
+export VAL_FILE=/srv/private/qwen/validation.jsonl
+export HF_HOME=/srv/cache/huggingface
+export MPLCONFIGDIR="$PWD/cache/matplotlib"
+python scripts/check_environment.py --require-gpu
+python scripts/prepare_tokenizer.py
+export TOKENIZER_PATH="$PWD/cache/qwen3-4b-tokenizer"
+python scripts/inspect_dataset.py --config configs/server.yaml
+python scripts/analyze_token_length.py --config configs/server.yaml
+python scripts/verify_assistant_mask.py --config configs/server.yaml
+python scripts/train.py --config configs/server.yaml --preflight-only
+python -m pytest -q
+ruff check src scripts tests
+python scripts/smoke_test.py --config configs/server.yaml
+```
+
+环境报告必须显示 RTX 4090、CUDA available=true、BF16=true。输出会记录 Python、系统、依赖版本、驱动信息和 GPU。正式训练另外保存完整实际配置、数据文件哈希、模板、模型解析后的 commit revision。需要严格复现实验时，把 `model.revision: main` 改成实际记录的 commit ID，并在训练前重新预检。
+
+检查通过后再启动正式训练。推荐 tmux，先进入会话再激活环境并设置环境变量：
+
+```bash
+tmux new -s qwen-lora
+source .venv/bin/activate
+# 如使用 export，在本会话中重复设置上面的环境变量。
+python -u scripts/train.py --config configs/server.yaml
+# Ctrl+B 再 D 离开会话；训练继续。
+# 重新连接：tmux attach -t qwen-lora
+```
+
+首次正式训练会从官方仓库下载 Qwen3-4B 权重。默认 BF16、SDPA、LoRA rank16/alpha32/dropout0.05、梯度检查点、AdamW、Cosine、warmup0.05、weight_decay0.01、seed42、3 Epoch、packing=false。
+
+显存不足时先结束失败运行，将实际 server.yaml 中 Batch 改为 1、梯度累积改为 16，保持有效 Batch 16，然后使用**新的 output_dir 开始实验**。本工程拒绝更改配置后恢复旧实验，避免指标混杂；不自动改精度、模型或截断长度。
+
+查看日志和 TensorBoard：
+
+```bash
+tail -f outputs/qwen3_4b_lora/training.log
+cat outputs/qwen3_4b_lora/epoch_metrics.csv
+tensorboard --logdir outputs/qwen3_4b_lora/tensorboard --host 127.0.0.1
+```
+
+在本地用 `ssh -L 6006:127.0.0.1:6006 user@host` 转发后打开浏览器 `http://127.0.0.1:6006`。终端及文件每轮打印 Train Loss、Validation Loss、Learning Rate、耗时和 GPU 峰值。CSV/JSON/PNG/报告每轮更新，JSONL 日志每次追加并 fsync。GPU 数值为 PyTorch 当前进程峰值 allocated 显存，非 nvidia-smi 的整卡占用。
+
+## 中断、恢复、最佳和最终 Adapter
+
+每轮保存训练状态（optimizer/scheduler/RNG）和该轮指标快照；仅从完整 Epoch Checkpoint 恢复，中断轮从上一个完整 Epoch 重新执行。根目录指标会从 Checkpoint 快照恢复，避免重复/混入中断后记录；追加 JSONL 保留历史尝试，可按 global_step 和恢复时间区分。
+
+```bash
+python -u scripts/train.py --config configs/server.yaml \
+  --resume outputs/qwen3_4b_lora/checkpoint-44
+```
+
+`checkpoint-44` 只是命名示例，必须替换为实际目录。确保其中存在 `trainer_state.json`、optimizer、scheduler、RNG、adapter 和 `epoch_metrics.json`。恢复时使用原配置、原数据和原 output_dir。默认最多保留 3 个常规 Checkpoint，框架轮换保护最佳和最新；`best_checkpoint` 是最终导出的最佳 Adapter，`final_adapter` 是最后一轮 Adapter。不会在保存 final_adapter 前加载最佳模型。
+
+训练完成后产物：
+
+```text
+outputs/qwen3_4b_lora/
+  epoch_metrics.csv / epoch_metrics.json
+  training_log.jsonl / training.log
+  loss_curve.png                  300 dpi，每轮更新
+  experiment_report.md            趋势、差距、最佳是否为最后一轮
+  tensorboard/
+  checkpoint-*/                   可恢复的完整训练状态
+  best_checkpoint/                最低 token-weighted eval_loss 的 Adapter
+  final_adapter/                  最后 Epoch 的 Adapter
+  checkpoint_selection.json
+  environment.json / run_manifest.json / model_provenance.json
+```
+
+连续两次 Validation 上升且 Train 下降才提示可能过拟合。额外差距阈值 0.5 是人工检查提示，不能单凭它认定过拟合。报告不生成模拟结果。
+
+离线重画曲线、GPU 上评估最佳 Adapter：
+
+```bash
+python scripts/plot_loss.py --metrics outputs/qwen3_4b_lora/epoch_metrics.json
+python scripts/evaluate.py --config configs/server.yaml \
+  --adapter outputs/qwen3_4b_lora/best_checkpoint
+```
+
+评估只给出完整验证集的 Assistant Token Loss 和 Perplexity，聊天质量仍需独立人工评测。模型合并和手机量化部署不在本阶段执行。
+
+本地下载结果：
+
+```powershell
+scp -r user@host:/path/to/qwen3_4b_lora_project/outputs/qwen3_4b_lora ./downloaded_results
+```
+
+官方依据：[Qwen3-4B 模型](https://huggingface.co/Qwen/Qwen3-4B)、[官方模板](https://huggingface.co/Qwen/Qwen3-4B/blob/main/tokenizer_config.json)、[Tokenizer LFS 哈希](https://huggingface.co/Qwen/Qwen3-4B/raw/main/tokenizer.json)、[TRL 0.23.1 SFTTrainer](https://github.com/huggingface/trl/blob/v0.23.1/trl/trainer/sft_trainer.py)、[Transformers 4.56.2 Trainer](https://github.com/huggingface/transformers/blob/v4.56.2/src/transformers/trainer.py)。

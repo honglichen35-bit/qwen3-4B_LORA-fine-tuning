@@ -1,0 +1,7 @@
+-r requirements-local.txt
+torch==2.8.0
+trl==0.23.1
+peft==0.17.1
+accelerate==1.10.1
+datasets==4.1.1
+tensorboard==2.20.0

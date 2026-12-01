@@ -1,0 +1,8 @@
+transformers==4.56.2
+tokenizers==0.22.1
+PyYAML==6.0.2
+python-dotenv==1.1.1
+matplotlib==3.10.6
+pyparsing==3.2.3
+pytest==8.4.2
+ruff==0.13.2
