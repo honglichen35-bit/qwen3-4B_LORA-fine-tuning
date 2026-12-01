@@ -225,6 +225,20 @@ conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config co
 
 若训练数据移走或需要自定义人设，将纯文本 System Prompt 保存成 UTF-8 文件，并增加 `--system-file 路径`。若包含私人信息，放入忽略的 `data/` 目录。Linux 激活环境后也可使用 `python scripts/chat.py --config configs/server.yaml`。本地测试只使用随机微型模型验证生成、Adapter 切换、历史管理和版本选择；真实微调效果需训练结束后人工比较。
 
+## 对话重复的定位
+
+先用原始采样设置排查：退出聊天后拉取最新代码，使用 `--no-stream --diagnostics --max-new-tokens 64`。非流式模式只打印一次最终解码内容；诊断输出实际生成 Token 数、EOS ID、是否因 EOS 结束、是否达到长度上限。`hit_token_limit=true` 且没有 EOS 表示这次生成未主动停止，不等于 EOS 配置必然错误。
+
+```powershell
+conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config configs/windows.yaml --no-stream --diagnostics --max-new-tokens 64
+```
+
+使用 `/base` 和 `/lora`，分别从空历史问相同的新问题；为减少随机采样影响，分别测试多个问题。若原模型正常、LoRA 重复，优先调查 Adapter、训练数据分布和训练过程；如果两者都重复，进一步比较 System Prompt、Tokenizer/模板、模型文件及数值计算。每次异常后 `/reset`，避免把已退化的上下文继续作为生成条件。
+
+脚本现在会标记长连续重复（启发式检测），展示原回复但不把这轮加入历史；它只能防止异常回复污染后续上下文，不能证明 Adapter 质量已修复。默认不启用重复惩罚，避免更改 baseline 的采样口径。
+
+需要缓解重复时，可另开对话增加 `--repetition-penalty 1.1 --no-repeat-ngram-size 4`。这是解码约束，可能影响正常叠词和回复自然度，需与无约束结果分别报告。`repetition_penalty` 与部分服务框架中的 `presence_penalty` 不是同一个参数，不能直接互换。Loss 下降也不能替代实际生成评测。
+
 ## Linux RTX 4090 部署
 
 ```bash

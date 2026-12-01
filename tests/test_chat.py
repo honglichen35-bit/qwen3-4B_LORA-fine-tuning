@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from src.chat import ChatSession, adapter_config, system_prompt
+from src.chat import ChatSession, adapter_config, has_degenerate_repetition, system_prompt
 
 
 def test_training_system_prompt(tmp_path, conversation):
@@ -83,4 +83,69 @@ def test_failed_generation_preserves_history(tokenizer):
     session = ChatSession(FailingModel(), tokenizer, 'Helpful.', context_limit=128, max_new_tokens=2)
     with pytest.raises(ValueError, match='Generation failed'):
         session.reply('Hi')
+    assert len(session.messages) == 1
+
+
+def test_generated_tokens_eos_and_decoding_controls(tokenizer):
+    import torch
+
+    class FixedModel:
+        device = 'cpu'
+
+        def generate(self, **kwargs):
+            self.kwargs = kwargs
+            ids = tokenizer.encode('陪你陪你陪你', add_special_tokens=False) + [tokenizer.eos_token_id]
+            return torch.cat([kwargs['input_ids'], torch.tensor([ids])], dim=1)
+
+    model = FixedModel()
+    session = ChatSession(model, tokenizer, 'Helpful.', context_limit=128, max_new_tokens=32,
+                          repetition_penalty=1.1, no_repeat_ngram_size=4)
+    assert session.reply('Hi') == '陪你陪你陪你'
+    assert model.kwargs['eos_token_id'] == tokenizer.eos_token_id
+    assert model.kwargs['repetition_penalty'] == 1.1
+    assert model.kwargs['no_repeat_ngram_size'] == 4
+    assert model.kwargs['do_sample'] is True
+    assert session.last_generation['stopped_on_eos'] is True
+    assert session.last_generation['hit_token_limit'] is False
+    assert session.messages[-1]['content'] == '陪你陪你陪你'
+
+
+def test_diagnostics_distinguish_token_limit_from_eos(tokenizer):
+    import torch
+
+    class FixedModel:
+        device = 'cpu'
+
+        def generate(self, **kwargs):
+            ids = [tokenizer.encode('a', add_special_tokens=False)[0]] * kwargs['max_new_tokens']
+            return torch.cat([kwargs['input_ids'], torch.tensor([ids])], dim=1)
+
+    session = ChatSession(FixedModel(), tokenizer, 'Helpful.', context_limit=128, max_new_tokens=4)
+    session.reply('Hi')
+    assert session.last_generation['generated_tokens'] == 4
+    assert session.last_generation['stopped_on_eos'] is False
+    assert session.last_generation['hit_token_limit'] is True
+
+
+def test_repetition_detector_ignores_normal_short_reduplication():
+    assert not has_degenerate_repetition('哈哈哈哈，好呀。')
+    assert not has_degenerate_repetition('我陪你聊聊，今天发生了什么？')
+    assert has_degenerate_repetition('陪你' * 32)
+    assert has_degenerate_repetition('我陪你\n' + '陪你' * 32)
+
+
+def test_degenerate_reply_does_not_poison_following_history(tokenizer):
+    import torch
+
+    class FixedModel:
+        device = 'cpu'
+
+        def generate(self, **kwargs):
+            ids = tokenizer.encode('陪你' * 32, add_special_tokens=False) + [tokenizer.eos_token_id]
+            return torch.cat([kwargs['input_ids'], torch.tensor([ids])], dim=1)
+
+    session = ChatSession(FixedModel(), tokenizer, 'Helpful.', context_limit=256, max_new_tokens=128)
+    assert session.reply('Hi') == '陪你' * 32
+    assert session.last_generation['degenerate_repetition_detected'] is True
+    assert session.last_generation['history_committed'] is False
     assert len(session.messages) == 1

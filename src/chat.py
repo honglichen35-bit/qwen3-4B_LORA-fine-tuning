@@ -1,8 +1,14 @@
 """Multi-turn inference with explicit LoRA/base comparison and bounded history."""
 import copy
 import json
+import re
 from contextlib import nullcontext
 from pathlib import Path
+
+
+def has_degenerate_repetition(text):
+    """Conservative heuristic for long verbatim loops, not ordinary short reduplication."""
+    return any(len(match[0]) >= 32 for match in re.finditer(r'(.{1,16})\1{7,}', text))
 
 
 def system_prompt(config, system_file=None):
@@ -45,7 +51,8 @@ def adapter_config(config, adapter):
 
 
 class ChatSession:
-    def __init__(self, model, tokenizer, system, context_limit=1024, max_new_tokens=256, greedy=False):
+    def __init__(self, model, tokenizer, system, context_limit=1024, max_new_tokens=256, greedy=False,
+                 repetition_penalty=1.0, no_repeat_ngram_size=0):
         if max_new_tokens < 1 or context_limit <= max_new_tokens:
             raise ValueError('Require 0 < max_new_tokens < context_limit')
         self.model = model
@@ -54,6 +61,11 @@ class ChatSession:
         self.context_limit = context_limit
         self.max_new_tokens = max_new_tokens
         self.greedy = greedy
+        if repetition_penalty < 1.0 or no_repeat_ngram_size < 0:
+            raise ValueError('Require repetition_penalty >= 1 and no_repeat_ngram_size >= 0')
+        self.repetition_penalty = repetition_penalty
+        self.no_repeat_ngram_size = no_repeat_ngram_size
+        self.last_generation = None
         self.base = False
         self.reset()
 
@@ -86,7 +98,8 @@ class ChatSession:
             notice(removed)
         inputs = inputs.to(self.model.device)
         kwargs = dict(max_new_tokens=self.max_new_tokens, do_sample=not self.greedy, use_cache=True,
-                      pad_token_id=self.tokenizer.pad_token_id, eos_token_id=self.tokenizer.eos_token_id)
+                      pad_token_id=self.tokenizer.pad_token_id, eos_token_id=self.tokenizer.eos_token_id,
+                      repetition_penalty=self.repetition_penalty, no_repeat_ngram_size=self.no_repeat_ngram_size)
         if not self.greedy:
             kwargs.update(temperature=0.7, top_p=0.8, top_k=20)
         if streamer is not None:
@@ -95,7 +108,19 @@ class ChatSession:
         with torch.inference_mode(), adapter_mode:
             output = self.model.generate(**inputs, **kwargs)
         generated = output[0, inputs['input_ids'].shape[-1]:]
+        tokens = generated.tolist()
+        self.last_generation = {'mode': 'base' if self.base else 'lora', 'generated_tokens': len(tokens),
+                                'eos_token_id': self.tokenizer.eos_token_id,
+                                'last_token_id': tokens[-1] if tokens else None,
+                                'stopped_on_eos': bool(tokens and tokens[-1] == self.tokenizer.eos_token_id),
+                                'hit_token_limit': len(tokens) >= self.max_new_tokens,
+                                'repetition_penalty': self.repetition_penalty,
+                                'no_repeat_ngram_size': self.no_repeat_ngram_size}
         answer = self.tokenizer.decode(generated, skip_special_tokens=True).strip()
-        # Update history only after generation succeeds; failures leave no dangling user turn.
-        self.messages = messages + [{'role': 'assistant', 'content': answer}]
+        repeated = has_degenerate_repetition(answer)
+        self.last_generation['degenerate_repetition_detected'] = repeated
+        self.last_generation['history_committed'] = not repeated
+        # Do not feed a long generated loop back into the next model prompt.
+        if not repeated:
+            self.messages = messages + [{'role': 'assistant', 'content': answer}]
         return answer
