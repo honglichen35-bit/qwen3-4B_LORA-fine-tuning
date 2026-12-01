@@ -186,6 +186,45 @@ python -u scripts/train.py --config configs/windows.yaml --allow-windows-trainin
 
 Windows 路径的 CPU 测试与随机微型模型 Smoke Test 在本地执行；真实 4090 的 CUDA 11.8/BF16、显存占用和完整训练需要在服务器验证。相关依据：[PyTorch 2.7.1 官方安装包](https://pytorch.org/get-started/previous-versions/#v271)、[CUDA 11.8 驱动要求](https://docs.nvidia.com/cuda/archive/11.8.0/cuda-toolkit-release-notes/index.html)。
 
+## 训练完成后直接聊天
+
+等待训练命令退出、回到 PowerShell 提示符，且最佳/最终 Adapter 导出完成，再启动聊天。训练仍占用 GPU 时额外加载一个 4B 模型可能显存不足。LoRA 不需要先合并或量化；聊天脚本使用基础 Qwen3-4B + Adapter，BF16/SDPA，并关闭 Thinking 模式。
+
+Windows 服务器在仓库根目录执行。若代码刚更新，先 `git pull --ff-only`；使用已经下载的缓存：
+
+```powershell
+$env:HF_HOME = "$PWD/cache/huggingface"
+$env:HF_HUB_OFFLINE = "1"
+conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config configs/windows.yaml
+```
+
+默认读取 `output_dir/best_checkpoint`，使用最低 Validation Loss 的 Adapter。若训练记录里有基础模型 commit，会按训练时的版本加载。默认 System Prompt 来自训练集第一条样本的 System 消息，避免测试时使用完全不同的人设。聊天不会将对话写入数据集或上传服务。
+
+启动后输入中文直接对话；支持多轮上下文和逐步输出：
+
+```text
+You> 今天工作有点累，想和你聊聊。
+Assistant> ...实际模型生成...
+You> /reset
+You> /base
+You> 今天工作有点累，想和你聊聊。
+You> /lora
+You> 今天工作有点累，想和你聊聊。
+You> /exit
+```
+
+`/reset` 清空历史；`/base` 临时关闭 Adapter，`/lora` 重新启用，两种切换都会清空历史以便公平比较；`/exit` 退出并释放本进程显存。命令切换使用同一个已加载的模型，不同时加载两个 4B 模型。
+
+测试最后一轮的 Adapter：
+
+```powershell
+conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config configs/windows.yaml --adapter outputs/qwen3_4b_lora_windows/final_adapter
+```
+
+可用 `--greedy` 进行确定性解码，使用相同问题比较基础模型与 LoRA。默认采样 temperature=0.7、top_p=0.8、top_k=20，最多生成 256 Token。默认总上下文预算为训练 max_length（1024），超出预算时明确提示并删除最旧的完整轮次，保留 System 和当前问题；单条输入超长则报错。可通过 `--context-limit` / `--max-new-tokens` 调整。
+
+若训练数据移走或需要自定义人设，将纯文本 System Prompt 保存成 UTF-8 文件，并增加 `--system-file 路径`。若包含私人信息，放入忽略的 `data/` 目录。Linux 激活环境后也可使用 `python scripts/chat.py --config configs/server.yaml`。本地测试只使用随机微型模型验证生成、Adapter 切换、历史管理和版本选择；真实微调效果需训练结束后人工比较。
+
 ## Linux RTX 4090 部署
 
 ```bash
