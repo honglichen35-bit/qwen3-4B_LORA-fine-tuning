@@ -1,8 +1,6 @@
-"""Explicit entry point: preflight is weight-free; formal training is Linux/GPU-only."""
+"""Weight-free preflight; Linux GPU training or explicitly enabled Windows GPU training."""
 import json
 import logging
-import os
-import platform
 import shutil
 from pathlib import Path
 
@@ -13,13 +11,17 @@ from inspect_dataset import inspect
 from verify_assistant_mask import verify
 from src.data_loader import load_tokenizer
 from src.utils import atomic_json, load_config
+from src.runtime import probe_cuda_bf16, require_training_platform
 
 
 def main():
     parser = config_parser(__doc__)
     parser.add_argument('--preflight-only', action='store_true', help='No model weights or training')
     parser.add_argument('--resume', help='Epoch checkpoint directory')
+    parser.add_argument('--allow-windows-training', action='store_true', help='Explicit opt-in on the intended Windows GPU machine')
     args = parser.parse_args()
+    if not args.preflight_only:
+        require_training_platform(args.allow_windows_training)
     config = load_config(args.config)
     tokenizer = load_tokenizer(config)
     preflight = {'data': inspect(config), 'lengths': analyze(config, tokenizer), 'mask': verify(config, tokenizer)}
@@ -27,10 +29,7 @@ def main():
     if args.preflight_only:
         print(json.dumps(preflight, indent=2))
         return
-    if platform.system() != 'Linux':
-        raise SystemExit('Formal training is restricted to the remote Linux GPU server')
-    if int(os.environ.get('WORLD_SIZE', '1')) != 1:
-        raise SystemExit('Single GPU only')
+    gpu_probe = probe_cuda_bf16()
     from peft import LoraConfig
     from trl import SFTConfig
     from src.data_loader import AssistantCollator, prepare_data
@@ -57,6 +56,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, handlers=[logging.StreamHandler(), logging.FileHandler(output / 'training.log', encoding='utf-8')], force=True)
     runtime = environment()
+    runtime['gpu_probe'] = gpu_probe
     atomic_json(output / ('resume_environment.json' if resume else 'environment.json'), runtime)
     atomic_json(output / 'run_manifest.json', {'config': config, 'data': preflight['data'],
                                               'tokenizer_template': tokenizer.chat_template})

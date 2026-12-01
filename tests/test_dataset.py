@@ -42,3 +42,14 @@ def test_missing_env(tmp_path, monkeypatch):
     path.write_text('data: ${UNSET_TEST_VARIABLE}', encoding='utf-8')
     with pytest.raises(ValueError, match='Missing environment'):
         load_config(path)
+
+
+def test_powershell_utf8_bom_env(tmp_path, monkeypatch):
+    import src.utils as utils
+    monkeypatch.setattr(utils, 'ROOT', tmp_path)
+    monkeypatch.delenv('TRAIN_FILE', raising=False)
+    monkeypatch.delenv('VAL_FILE', raising=False)
+    (tmp_path / '.env').write_text('TRAIN_FILE=data/train.jsonl\nVAL_FILE=data/validation.jsonl\n', encoding='utf-8-sig')
+    config = utils.load_config('configs/windows.example.yaml')
+    assert config['data']['train_file'] == 'data/train.jsonl'
+    assert config['data']['validation_file'] == 'data/validation.jsonl'

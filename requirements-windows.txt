@@ -1,0 +1,4 @@
+# Separate Windows profile for existing NVIDIA 546.17 drivers.
+--extra-index-url https://download.pytorch.org/whl/cu118
+-r requirements-training.txt
+torch==2.7.1+cu118

@@ -3,6 +3,7 @@
 !.env.example
 configs/local.yaml
 configs/server.yaml
+configs/windows.yaml
 data/
 datasets/
 outputs/
@@ -18,6 +19,7 @@ models/
 *.pth
 __pycache__/
 .venv/
+.venv-*/
 venv/
 .pytest_cache/
 .ruff_cache/

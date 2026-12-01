@@ -1,14 +1,16 @@
 # Qwen3-4B LoRA 聊天微调工程
 
-本项目供 Windows 本地开发、Git 同步代码、Linux 单张 RTX 4090 正式训练使用。基础模型固定为 `Qwen/Qwen3-4B`。本地不下载正式模型权重；正式训练入口在 Windows 上拒绝执行。
+本项目供 Windows 本地开发、Git 同步代码、单张 RTX 4090 正式训练使用。支持 Linux，以及通过 `--allow-windows-training` 显式启用的 Windows 原生训练。基础模型固定为 `Qwen/Qwen3-4B`。普通本地检查不下载正式模型权重，也不启动正式训练。
+
+多人共用、暂时不能重启的 Windows GPU 服务器，可直接使用下方“Windows 原生训练”流程；不需要 WSL2。共享 GPU 仍需按课题组约定安排使用时间。
 
 ## 环境和目录
 
-建议 Python 3.12。已固定 Transformers 4.56.2、TRL 0.23.1、PEFT 0.17.1、PyTorch 2.8.0；变更版本后必须重跑测试和 Smoke Test。服务器驱动、GPU、PyTorch CUDA 版本由环境脚本实际检查，不能沿用本地结论。
+建议 Python 3.12。已固定 Transformers 4.56.2、TRL 0.23.1、PEFT 0.17.1；Linux/default 依赖使用 PyTorch 2.8.0，Windows CUDA 11.8 依赖使用 PyTorch 2.7.1+cu118。变更版本后必须重跑测试和 Smoke Test。服务器驱动、GPU、PyTorch CUDA 版本由环境脚本实际检查，不能沿用本地结论。
 
 ```text
 configs/        local/server.example.yaml 为可提交模板
-                local.yaml、server.yaml 为忽略的实际配置
+                local.yaml、server.yaml、windows.yaml 为忽略的实际配置
 src/            数据、模型、Trainer、逐轮指标、评估
 scripts/        检查、训练、Smoke Test、绘图、评估
 tests/          数据/Mask/Token 加权 Loss 的独立测试
@@ -74,7 +76,7 @@ Train Loss = 当前 Epoch 实际前向计算得到的 Assistant causal NLL 总�
 
 ## Git 提交
 
-本工程已经初始化独立仓库，未自动 commit 或 push。先完成检查，再提交可审阅代码：
+代码仓库：https://github.com/honglichen35-bit/qwen3-4B_LORA-fine-tuning 。后续变更先完成检查，再提交可审阅代码：
 
 ```powershell
 git status --short
@@ -88,6 +90,101 @@ git push -u origin main
 ```
 
 只提交代码、文档和配置模板。实际 `.env`、实际配置、JSONL、聊天记录、权重、Checkpoint、输出、缓存均被忽略。后续不要 `git add -f` 这些私密文件。
+
+## Windows 原生训练：无需 WSL / 重启
+
+适用于课题组 Windows 4090 服务器。所有以下命令在 **4090 机器的普通 PowerShell** 执行，使用用户自己的目录和新 Conda 环境；无需管理员权限，不修改系统驱动。保留现有驱动 546.17，选择官方提供的 PyTorch 2.7.1+cu118 wheel（CUDA 11.8）；CUDA 11.8 对应 Windows GA 驱动 522.06，546.17 更新。驱动兼容不等同于完整训练已验证，必须通过实际 BF16 GPU 预检。
+
+```powershell
+conda create -n qwen-lora python=3.12 -y
+conda activate qwen-lora
+
+Set-Location $HOME
+git clone https://github.com/honglichen35-bit/qwen3-4B_LORA-fine-tuning.git qwen3-lora
+Set-Location qwen3-lora
+python -m pip install --upgrade pip
+python -m pip install -r requirements-windows.txt
+python -m pip check
+python scripts/check_environment.py --require-gpu --gpu-test
+```
+
+已有该仓库时进入原目录执行 `git pull --ff-only`。不要在现有 `(base)` 或他人环境中直接安装依赖。不要再执行 Linux 的 `requirements.txt`，以免覆盖 Windows PyTorch 版本。无需安装单独的 CUDA Toolkit、FlashAttention、bitsandbytes 或 DeepSpeed。
+
+环境检查必须显示 `cuda_available=true`、`bf16=true`、`gpu_probe.passed=true`。预检真正执行 BF16 矩阵乘法、SDPA、交叉熵和反向传播，无模型权重。如果失败，保留 `outputs/environment.json` 和错误信息排查；不能跳过、改成 CPU 或假定 CUDA 可用。训练入口也会重新执行同样的 GPU 检查。
+
+将 **train.jsonl 和 validation.jsonl** 通过远程桌面文件复制、映射磁盘或现有文件传输方式放到本仓库 `data/`。先创建目录：
+
+```powershell
+New-Item -ItemType Directory -Force data | Out-Null
+Copy-Item configs/windows.example.yaml configs/windows.yaml
+```
+
+默认 Windows 配置采用 Batch 1、梯度累积 16、独立输出目录 `outputs/qwen3_4b_lora_windows`，有效 Batch 仍为 16。其余模型、BF16、SDPA、LoRA 和 Loss 口径与 Linux 配置一致。
+
+文件复制完成后，在仓库根目录生成本机 `.env`：
+
+```powershell
+$repoRoot = (Get-Location).Path.Replace('\', '/')
+@"
+TRAIN_FILE=$repoRoot/data/train.jsonl
+VAL_FILE=$repoRoot/data/validation.jsonl
+HF_HOME=$repoRoot/cache/huggingface
+TOKENIZER_PATH=$repoRoot/cache/qwen3-4b-tokenizer
+MPLCONFIGDIR=$repoRoot/cache/matplotlib
+"@ | Set-Content -Encoding utf8 .env
+
+$env:TOKENIZER_PATH = "$repoRoot/cache/qwen3-4b-tokenizer"
+$env:MPLCONFIGDIR = "$repoRoot/cache/matplotlib"
+
+python scripts/prepare_tokenizer.py
+python scripts/inspect_dataset.py --config configs/windows.yaml
+python scripts/analyze_token_length.py --config configs/windows.yaml
+python scripts/verify_assistant_mask.py --config configs/windows.yaml
+python scripts/train.py --config configs/windows.yaml --preflight-only
+python -m pytest -q
+ruff check src scripts tests
+python scripts/smoke_test.py --config configs/windows.yaml
+```
+
+Windows PowerShell 5.1 的 `Set-Content -Encoding utf8` 会写 BOM，项目读取 `.env` 时使用 `utf-8-sig` 兼容该格式。若当前 PowerShell 已设置 TRAIN_FILE/VAL_FILE 等环境变量，它们优先于 `.env`；确保没有指向其他实验。
+
+在课题组允许使用 GPU 的时间启动正式训练：
+
+```powershell
+python -u scripts/train.py --config configs/windows.yaml --allow-windows-training
+```
+
+也可通过隐藏后台进程运行。先激活专用 Conda 环境、进入仓库，然后执行（日志放在 `logs/`，不会触发训练输出目录非空保护）：
+
+```powershell
+New-Item -ItemType Directory -Force logs | Out-Null
+$trainingPython = (Get-Command python).Source
+$trainingProcess = Start-Process -FilePath $trainingPython -WorkingDirectory (Get-Location).Path -ArgumentList @('-u', 'scripts/train.py', '--config', 'configs/windows.yaml', '--allow-windows-training') -RedirectStandardOutput 'logs/train.stdout.log' -RedirectStandardError 'logs/train.stderr.log' -WindowStyle Hidden -PassThru
+$trainingProcess.Id
+```
+
+记录自己的 PID。远程桌面仅“断开连接”通常保留用户会话和进程；“注销”会结束进程。实验室的会话超时策略、系统重启也可能结束任务，后台启动不能绕过这些限制，需确认服务器会话策略。
+
+查看日志：
+
+```powershell
+Get-Content logs/train.stderr.log -Tail 30 -Wait
+# 以下文件在第一轮结束后出现：
+Get-Content outputs/qwen3_4b_lora_windows/epoch_metrics.csv
+tensorboard --logdir outputs/qwen3_4b_lora_windows/tensorboard --host 127.0.0.1
+```
+
+只有使用后台启动命令时才有 `logs/train.stderr.log`。前台运行时可另开窗口查看 `outputs/qwen3_4b_lora_windows/training.log`。在远程服务器浏览器打开 `http://127.0.0.1:6006` 查看 TensorBoard。
+
+恢复时先激活专用环境，使用实际完整 Checkpoint 目录：
+
+```powershell
+python -u scripts/train.py --config configs/windows.yaml --allow-windows-training --resume outputs/qwen3_4b_lora_windows/checkpoint-44
+```
+
+不要将 Linux 实验恢复到新的 Windows 配置；保留同一实验的数据、配置、依赖及输出目录。完成后把输出目录通过远程桌面文件传输下载。不要将聊天数据、实际 `.env`、实际配置或产物上传到 Git。
+
+Windows 路径的 CPU 测试与随机微型模型 Smoke Test 在本地执行；真实 4090 的 CUDA 11.8/BF16、显存占用和完整训练需要在服务器验证。相关依据：[PyTorch 2.7.1 官方安装包](https://pytorch.org/get-started/previous-versions/#v271)、[CUDA 11.8 驱动要求](https://docs.nvidia.com/cuda/archive/11.8.0/cuda-toolkit-release-notes/index.html)。
 
 ## Linux RTX 4090 部署
 
