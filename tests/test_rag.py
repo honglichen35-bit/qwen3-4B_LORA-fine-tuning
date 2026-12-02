@@ -251,6 +251,25 @@ def test_qwen_memory_answer_generates_and_checks_citations(tokenizer):
     reply = session.reply('周末做什么', force_memory=True, raw_memory=True)
     assert len(model.prompts) == 10 and '周末可能下雨' in reply
 
+    answers_without_citations = ['{"quotes":["Q2"]}', '周六值班。', '你说周六要值班。']
+    model.responses = answers_without_citations.copy()
+    reply = session.reply('周末做什么', force_memory=True)
+    assert '你说周六要值班。' not in reply
+    assert session.last_generation['memory']['synthesis'] == 'invalid_output'
+
+    session.memory_preview = True
+    model.responses = answers_without_citations.copy()
+    reply = session.reply('周末做什么', force_memory=True)
+    assert '模型草稿（未通过引用校验' in reply and '你说周六要值班。' in reply
+    assert '[Q2]' in reply and '周六上午要值班' in reply
+    assert session.last_generation['memory']['synthesis'] == 'preview_only'
+    assert session.messages == old_history
+
+    model.responses = ['{"quotes":["Q2"]}', '没有引用。', '伪造引用。[Q999]']
+    reply = session.reply('周末做什么', force_memory=True)
+    assert '伪造引用' not in reply
+    assert session.last_generation['memory']['synthesis_error'] == 'unknown_citation'
+
 
 def test_qwen_memory_caps_candidates_at_thirty_and_passes_ten_to_answer(tokenizer, monkeypatch):
     session = ChatSession(None, tokenizer, 'Helpful.', context_limit=4096, max_new_tokens=256)

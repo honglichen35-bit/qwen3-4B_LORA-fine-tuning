@@ -128,7 +128,7 @@ def adapter_config(config, adapter):
 class ChatSession:
     def __init__(self, model, tokenizer, system, context_limit=1024, max_new_tokens=256, greedy=False,
                  repetition_penalty=1.0, no_repeat_ngram_size=0, *, memory=None,
-                 memory_token_budget=DEFAULT_EXCERPT_BUDGET, memory_answer=False):
+                 memory_token_budget=DEFAULT_EXCERPT_BUDGET, memory_answer=False, memory_preview=False):
         if max_new_tokens < 1 or context_limit <= max_new_tokens:
             raise ValueError('Require 0 < max_new_tokens < context_limit')
         self.model = model
@@ -144,6 +144,7 @@ class ChatSession:
         self.memory = memory
         self.memory_token_budget = memory_token_budget
         self.memory_answer = memory_answer
+        self.memory_preview = memory_preview
         self.last_generation = None
         self.base = False
         self.reset()
@@ -283,16 +284,27 @@ class ChatSession:
             diagnostics['synthesis'] = 'context_budget'
             return fallback
         diagnostics['answer_evidence_count'] = len(selected)
-        lines, reason = validated_memory_lines(self.generate_memory_text(inputs, answer_limit), selected)
+        draft = self.generate_memory_text(inputs, answer_limit)
+        lines, reason = validated_memory_lines(draft, selected)
         if reason:
             diagnostics['first_synthesis_error'] = reason
             retry_prompt = MEMORY_ANSWER_PROMPT + ' 这次只写一行。可用编号：' + '、'.join(selected) + '。'
             retry_inputs = self.memory_inputs(retry_prompt, user, selected)
             if retry_inputs['input_ids'].shape[-1] + answer_limit <= self.context_limit:
                 diagnostics['synthesis_retried'] = True
-                lines, reason = validated_memory_lines(self.generate_memory_text(retry_inputs, answer_limit), selected)
+                draft = self.generate_memory_text(retry_inputs, answer_limit)
+                lines, reason = validated_memory_lines(draft, selected)
         if reason:
             diagnostics.update(synthesis='invalid_output', synthesis_error=reason)
+            draft = unwrap_memory_output(draft).strip()
+            if (self.memory_preview and reason == 'missing_citation' and draft
+                    and all(line.isprintable() for line in draft.split('\n') if line)
+                    and not draft.startswith(('{', '[', '```'))
+                    and not re.search(r'\[(?:Q|M)\d+\]|<\||\|>', draft, re.IGNORECASE)
+                    and not has_degenerate_repetition(draft)):
+                diagnostics['synthesis'] = 'preview_only'
+                return '\n'.join(['模型草稿（未通过引用校验，请对照原话）', draft,
+                                  '\n模型参考的档案原话', *(f'[{ref}] {selected[ref]}' for ref in refs)])
             return fallback
         if not lines:
             diagnostics['synthesis'] = 'insufficient_evidence'

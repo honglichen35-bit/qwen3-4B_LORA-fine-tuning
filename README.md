@@ -277,6 +277,8 @@ conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config co
 
 `memory.candidate_quotes`、`memory.selected_quotes` 和 `memory.answer_evidence_count` 分别记录候选数、选中数和实际送入回答阶段的证据数，`memory.cited_message_ids` 将回答引用映射到消息 ID。实际数量受命中结果和 `--context-limit` 限制。程序校验引用编号是否有效，原话是否支持模型的具体表述仍需对照判断。
 
+调试时可加 `--rag-preview`，查看因缺少引用而被拦下的模型草稿。草稿会明确标为未通过引用校验，并列出模型参考的档案原话。`memory.synthesis=preview_only` 表示该输出是草稿。若模型写了不存在的引用或没有检索到证据，程序仍使用原有回退行为。可用 `/base` 和 `/lora` 对照两种模型的表现。
+
 ## 对话重复的定位
 
 先用原始采样设置排查：退出聊天后拉取最新代码，使用 `--no-stream --diagnostics --max-new-tokens 64`。非流式模式只打印一次最终解码内容；诊断输出实际生成 Token 数、EOS ID、是否因 EOS 结束、是否达到长度上限。`hit_token_limit=true` 且没有 EOS 表示这次生成未主动停止，不等于 EOS 配置必然错误。
