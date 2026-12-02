@@ -102,64 +102,45 @@ class ChatSession:
             messages = [messages[0]] + messages[3:]  # drop oldest complete user/assistant pair
             removed += 1
 
-    def add_memory(self, messages, inputs, user, force):
-        from .rag import GROUNDING, MEMORY_QUESTION
-
-        if not (force or MEMORY_QUESTION.search(user)):
-            return inputs, {'queried': False, 'sources': []}
+    def recall(self, user):
         hits = self.memory.search(user)
         metadata = {'queried': True, 'retrieved': len(hits), 'sources': []}
-        budget = min(self.memory_token_budget,
-                     self.context_limit - self.max_new_tokens - inputs['input_ids'].shape[-1])
-        base_length = inputs['input_ids'].shape[-1]
-        system = messages[0]['content'] + '\n\n' + GROUNDING + '\n历史记录 JSON：\n'
-
-        def render(evidence):
-            prompt = system + ('\n'.join(evidence) if evidence else '[]')
-            encoded = self.render([{'role': 'system', 'content': prompt}, *messages[1:]])
-            if encoded['input_ids'].shape[-1] - base_length <= budget:
-                return encoded
-            return None
-
-        augmented = render([])
-        if augmented is None:
-            raise ValueError('No room for RAG instructions. Shorten the question, use /reset or raise --context-limit.')
-        evidence = []
+        heading = '找到以下可能相关的聊天原话。请根据原话判断实际发生了什么。'
+        excerpts = []
         for hit in hits:
-            number = len(evidence) + 1
-            # Preserve each original excerpt. Try fewer complete excerpts if the chunk is too long.
-            for size in range(len(hit.excerpts), 0, -1):
-                excerpts = hit.excerpts[:size]
-                entry = hit.evidence(number, excerpts, include_heading=False)
-                candidate = render([*evidence, entry])
-                if candidate is None:
+            citation = f'M{len(metadata["sources"]) + 1}'
+            message_ids = []
+            for item in hit.excerpts:
+                lines = [''.join(char for char in line if char.isprintable() or char == '\t')
+                         for line in item['quote'].splitlines()]
+                text = '\n'.join(f'  > {line}' for line in lines)
+                excerpt = f'[{citation}] {item["archive_time"] or "时间未知"} {item["speaker"]}\n{text}'
+                candidate = '\n'.join([heading, *excerpts, excerpt])
+                if len(self.tokenizer.encode(candidate, add_special_tokens=False)) > self.memory_token_budget:
                     continue
-                if hit.candidate_header:
-                    with_header = hit.evidence(number, excerpts)
-                    header_candidate = render([*evidence, with_header])
-                    if header_candidate is not None:
-                        entry, candidate = with_header, header_candidate
-                augmented = candidate
-                evidence.append(entry)
-                metadata['sources'].append({'citation': f'M{number}', 'kind': hit.kind,
+                excerpts.append(excerpt)
+                message_ids.append(item['message_id'])
+            if message_ids:
+                metadata['sources'].append({'citation': citation, 'kind': hit.kind,
                                             'event_id': hit.event_id, 'score': round(hit.score, 4),
-                                            'message_ids': list(dict.fromkeys(item['message_id'] for item in excerpts))})
-                break
-        return augmented, metadata
+                                            'message_ids': list(dict.fromkeys(message_ids))})
+        self.last_generation = {'mode': 'base' if self.base else 'lora', 'generated_tokens': 0,
+                                'degenerate_repetition_detected': False, 'history_committed': False,
+                                'memory': metadata}
+        if not excerpts:
+            return '没有找到足以回答这个问题的聊天记录。你可以补充一个地点、时间或关键词。'
+        return '\n'.join([heading, *excerpts])
 
     def reply(self, user, streamer=None, notice=None, *, force_memory=False):
         import torch
+        if self.memory is not None:
+            from .rag import MEMORY_QUESTION
+
+            if force_memory or MEMORY_QUESTION.search(user):
+                return self.recall(user)
         messages, inputs, removed = self.prepare(user)
         if removed and notice:
             notice(removed)
-        memory = None
-        if self.memory is not None:
-            inputs, memory = self.add_memory(messages, inputs, user, force_memory)
-            if memory['queried'] and not memory['sources']:
-                self.last_generation = {'mode': 'base' if self.base else 'lora', 'generated_tokens': 0,
-                                        'degenerate_repetition_detected': False, 'history_committed': False,
-                                        'memory': memory}
-                return '这次没找到足够的聊天记录。你可以换个关键词，或者补充一个时间或话题。'
         inputs = inputs.to(self.model.device)
         kwargs = dict(max_new_tokens=self.max_new_tokens, do_sample=not self.greedy, use_cache=True,
                       pad_token_id=self.tokenizer.pad_token_id, eos_token_id=self.tokenizer.eos_token_id,
@@ -184,8 +165,8 @@ class ChatSession:
         repeated = has_degenerate_repetition(answer)
         self.last_generation['degenerate_repetition_detected'] = repeated
         self.last_generation['history_committed'] = not repeated
-        if memory is not None:
-            self.last_generation['memory'] = memory
+        if self.memory is not None:
+            self.last_generation['memory'] = {'queried': False, 'sources': []}
         # Do not feed a long generated loop back into the next model prompt.
         if not repeated:
             self.messages = messages + [{'role': 'assistant', 'content': answer}]

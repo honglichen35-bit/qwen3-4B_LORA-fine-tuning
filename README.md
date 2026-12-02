@@ -259,11 +259,11 @@ conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config co
 
 本机数据目录可以用 `--rag-dir "D:/c++项目/手机agent/聊天记录/rag_memory_output"`；服务器改用该机器上的实际路径。用 `--config` 和 `--adapter` 选择已有实验。Linux 环境可直接运行 `python -u scripts/chat.py` 并传入相同参数。
 
-出现 `You>` 后，可以输入 `/memory 我们以前聊过哪些周末安排？` 强制检索。“你还记得……”等明确的回忆问题也会自动触发。普通闲聊沿用原聊天流程。`--diagnostics` 的 `memory` 字段显示实际进入提示的 `[M1]` 等引用编号、事件 ID、消息 ID 和相似度。可按消息 ID 在私有 `sorted_messages.jsonl` 中核对。
+出现 `You>` 后，可以输入 `/memory 我们以前聊过哪些周末安排？` 强制检索。“你还记得……”“我们去过海南吗”“我们去年去过哪里玩”等回忆问题也会自动触发。普通闲聊由 Qwen 回复。`--diagnostics` 的 `memory.sources` 列出显示的摘录对应的引用编号、事件 ID、消息 ID 和相似度。可按消息 ID 在私有 `sorted_messages.jsonl` 中核对。
 
-摘录使用来源消息的 `semantic_content`、说话人和归档时间，事件标题作为未经人工确认的候选信息。资料只在当前轮传入 Qwen 提示。缺少可注入证据时，聊天会请用户补充关键词。相似度只是检索排序信号，回答仍需结合原话核对。
+回忆查询直接显示来源消息的 `semantic_content`、说话人和归档时间。此路径绕开 Qwen 生成和对话历史，诊断中显示 `generated_tokens: 0`。对于“我们去过某地吗”一类简单问题，要求原话确实提到该地点。明确的年份按消息归档年份过滤，“去年”等相对年份基于运行机器的日期计算。原话提到地点或聊到计划，只能说明曾聊过这些内容，实际是否去过仍要看原话。缺少可显示的证据时，程序会请用户补充关键词。地点识别是规则式的，其他问法可使用 `/memory`。
 
-默认 `--rag-top-k 3 --rag-min-score 0.45 --rag-token-budget 384`。阈值基于少量本地样例起步，可按实际命中情况调整。额度包括记忆指令和摘录，并受整体 `--context-limit` 约束。聊天历史较长时可 `/reset`，或在 GPU 显存允许时提高 `--context-limit`。索引、原话、模型文件和这些运行产物保存在 Git 忽略的目录中。
+默认 `--rag-top-k 3 --rag-min-score 0.45 --rag-token-budget 384`。阈值基于少量本地样例起步，可按实际命中情况调整。摘录展示额度按 Qwen Tokenizer 计算，与普通聊天的 `--context-limit` 独立。索引、原话、模型文件和这些运行产物保存在 Git 忽略的目录中。
 
 ## 对话重复的定位
 

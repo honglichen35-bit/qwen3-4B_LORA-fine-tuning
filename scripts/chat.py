@@ -23,7 +23,7 @@ def main():
     parser.add_argument('--rag-dir', type=Path, help='Local rag_memory_output directory containing the BGE memory export')
     parser.add_argument('--rag-top-k', type=int, default=3, help='Maximum number of distinct memory events per search')
     parser.add_argument('--rag-min-score', type=float, default=DEFAULT_MIN_SCORE, help='Minimum BGE cosine score (tune with local data)')
-    parser.add_argument('--rag-token-budget', type=int, default=384, help='Qwen prompt tokens available for memory and its instructions')
+    parser.add_argument('--rag-token-budget', type=int, default=384, help='Token budget for displayed archive excerpts')
     parser.add_argument('--rag-check', nargs='?', const='', metavar='QUERY', help='Validate the local index and optionally search, without Qwen')
     args = parser.parse_args()
     if args.rag_check is not None and args.rag_dir is None:
@@ -70,7 +70,7 @@ def main():
                           memory_token_budget=args.rag_token_budget)
     print('Ready. /reset: clear chat | /base: base model | /lora: adapter | /exit: quit')
     if memory is not None:
-        print('Local memory enabled for explicit recall questions. /memory <question> forces lookup.')
+        print('Local memory returns archive excerpts. /memory <question> forces lookup.')
     print('System prompt: ' + (str(args.system_file) if args.system_file else 'first training sample system message'))
     while True:
         try:
