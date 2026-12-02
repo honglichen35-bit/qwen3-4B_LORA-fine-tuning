@@ -24,10 +24,11 @@ def main():
     parser.add_argument('--rag-top-k', type=int, default=DEFAULT_TOP_K, help='Maximum number of distinct memory events per search')
     parser.add_argument('--rag-min-score', type=float, default=DEFAULT_MIN_SCORE, help='Minimum BGE cosine score (tune with local data)')
     parser.add_argument('--rag-token-budget', type=int, default=DEFAULT_EXCERPT_BUDGET, help='Token budget for displayed archive excerpts')
+    parser.add_argument('--rag-answer', action='store_true', help='Let Qwen select evidence for a short memory reply')
     parser.add_argument('--rag-check', nargs='?', const='', metavar='QUERY', help='Validate the local index and optionally search, without Qwen')
     args = parser.parse_args()
-    if args.rag_check is not None and args.rag_dir is None:
-        parser.error('--rag-check requires --rag-dir')
+    if args.rag_dir is None and (args.rag_check is not None or args.rag_answer):
+        parser.error('--rag-check and --rag-answer require --rag-dir')
     if args.rag_token_budget < 1:
         parser.error('--rag-token-budget must be positive')
     memory = None
@@ -67,10 +68,13 @@ def main():
     model.config.use_cache = True
     session = ChatSession(model, tokenizer, prompt, limit, args.max_new_tokens, args.greedy,
                           args.repetition_penalty, args.no_repeat_ngram_size, memory=memory,
-                          memory_token_budget=args.rag_token_budget)
+                          memory_token_budget=args.rag_token_budget, memory_answer=args.rag_answer)
     print('Ready. /reset: clear chat | /base: base model | /lora: adapter | /exit: quit')
     if memory is not None:
-        print('Local memory returns archive excerpts. /memory <question> forces lookup.')
+        if args.rag_answer:
+            print('Qwen selects memory evidence. /memory <question> to ask; /memory-raw <question> for archive excerpts.')
+        else:
+            print('Local memory returns archive excerpts. /memory <question> forces lookup.')
     print('System prompt: ' + (str(args.system_file) if args.system_file else 'first training sample system message'))
     while True:
         try:
@@ -90,18 +94,19 @@ def main():
             session.set_base(user == '/base')
             print(('Base model' if session.base else 'LoRA adapter') + '; conversation cleared.')
             continue
-        force_memory = user == '/memory' or user.startswith('/memory ')
+        command, _, question = user.partition(' ')
+        force_memory = command in ('/memory', '/memory-raw')
         if force_memory:
-            user = user.removeprefix('/memory').strip()
+            user = question.strip()
             if memory is None or not user:
-                print('Usage: /memory <question> (start chat with --rag-dir).')
+                print(f'Usage: {command} <question> (start chat with --rag-dir).')
                 continue
         try:
             print('Assistant> ', end='', flush=True)
             streamer = None if args.no_stream else TextStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
             answer = session.reply(user, streamer, lambda n: print(f'\n[Context: removed {n} oldest complete turn(s)]', flush=True),
-                                   force_memory=force_memory)
-            if args.no_stream or session.last_generation['generated_tokens'] == 0:
+                                   force_memory=force_memory, raw_memory=command == '/memory-raw')
+            if args.no_stream or session.last_generation.get('memory', {}).get('queried'):
                 print(answer)
             if session.last_generation['degenerate_repetition_detected']:
                 print('[Repeated output detected; this turn was NOT added to history. Use /reset to clear earlier context.]')
