@@ -24,9 +24,10 @@ def memory_export(tmp_path):
         (model / name).touch()
         model_hashes[name] = file_hash(model / name)
     source_hash = write_rows(MESSAGES, [
-        {'message_id': mid, 'speaker': 'girlfriend', 'timestamp_iso': '2025-01-01T10:00:00',
+        {'message_id': mid, 'speaker': 'girlfriend', 'timestamp_iso': timestamp,
          'semantic_content': quote, 'privacy': {'status': 'redacted'}, 'content': 'NEVER USE RAW'}
-        for mid, quote in [('m1', 'public excerpt'), ('m2', 'another excerpt')]
+        for mid, quote, timestamp in [('m1', 'public excerpt', '2025-01-01T10:00:00'),
+                                      ('m2', 'another excerpt', '2025-08-01T10:00:00')]
     ])
     artifacts, counts = {}, {}
     for kind, metadata in INDEXES.items():
@@ -76,6 +77,9 @@ def test_search_aligns_both_indexes_and_uses_only_semantic_sources(memory_export
     assert not index.search('我们去过海南吗？')
     assert not index.search('我们2024年去过哪里玩？')
     assert len(index.search('我们2025年去过哪里玩？')) == 2
+    assert [hit.event_id for hit in index.search('2025年暑假我们干过什么事情')] == ['e2']
+    assert [hit.event_id for hit in index.search('2025年8月做过什么')] == ['e2']
+    assert not index.search('2025年9月做过什么')
     index.min_score = 0.95
     assert not index.search('test question')
 

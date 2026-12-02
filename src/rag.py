@@ -17,14 +17,16 @@ INDEXES = {'event': 'processed/event_embeddings.jsonl', 'dialogue': 'processed/m
 SPEAKERS = {'boyfriend': '男友', 'girlfriend': '女友', 'unknown': '未知身份'}
 MEMORY_QUESTION = re.compile(r'还记得|记不记得|查(?:一下|下)?(?:之前|以前|聊天记录|旧聊天)|'
                              r'(?:以前|之前|上次|那天|当时|过去).{0,18}(?:聊过|说过|提过|说了|聊了|是什么时候)|'
+                             r'(?:前年|去年|今年|暑假|\d{1,2}月).{0,18}(?:做过|干过|玩过|去过)|'
                              r'(?:我们|咱们|我俩|我和你|你和我).{0,20}(?:去过|有没(?:有)?去|有没有去|去没去|去了.{0,12}[吗？?])')
 DESTINATION = re.compile(r'(?:去过|有没(?:有)?去|去没去|去了)([^，。！？?,\n]{2,24}?)(?:玩(?:过)?|旅游(?:过)?)?(?:吗|么|没有)\s*[？?。]?$')
 OPEN_DESTINATION = re.compile(r'哪|什么|哪些|多少|那里|这里|这儿|那儿')
 ARCHIVE_YEAR = re.compile(r'(?<!\d)((?:19|20)\d{2})\s*年|前年|去年|今年')
+ARCHIVE_MONTH = re.compile(r'(?<!\d)(1[0-2]|0?[1-9])\s*月')
 
 
 def archive_constraints(query):
-    """Use only explicit, simple place and year constraints."""
+    """Extract supported place and calendar constraints from a recall question."""
     destination = DESTINATION.search(query)
     term = destination[1].strip() if destination else ''
     if OPEN_DESTINATION.search(term):
@@ -33,7 +35,20 @@ def archive_constraints(query):
     year = None
     if year_match:
         year = int(year_match[1]) if year_match[1] else date.today().year + {'前年': -2, '去年': -1, '今年': 0}[year_match[0]]
-    return term, year
+    month_match = ARCHIVE_MONTH.search(query)
+    months = (f'{int(month_match[1]):02d}',) if month_match else ()
+    if not months and '暑假' in query:
+        months = ('07', '08')
+    return term, year, months
+
+
+def matches_archive_date(timestamp, year, months):
+    if year is None and not months:
+        return True
+    if not timestamp:
+        return False
+    return ((year is None or timestamp.startswith(f'{year:04d}-'))
+            and (not months or timestamp[5:7] in months))
 
 
 def read_jsonl(path):
@@ -165,7 +180,7 @@ class MemoryIndex:
         if (query_vector.shape != (1, DIMENSION) or not np.isfinite(query_vector).all()
                 or not np.isclose(np.linalg.norm(query_vector), 1.0, atol=1e-5)):
             raise ValueError('Invalid BGE query embedding')
-        term, year = archive_constraints(query)
+        term, year, months = archive_constraints(query)
         candidates = []
         for kind, values in self.vectors.items():
             scores = values @ query_vector[0]
@@ -178,7 +193,7 @@ class MemoryIndex:
                 continue
             excerpts = tuple(quote for quote in self.excerpts(row) if quote['message_id'] not in seen_messages
                              and (not term or term in quote['quote'])
-                             and (year is None or (quote['archive_time'] or '').startswith(f'{year:04d}-')))
+                             and matches_archive_date(quote['archive_time'], year, months))
             if not excerpts:
                 continue
             events.add(row['event_id'])
