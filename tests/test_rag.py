@@ -244,12 +244,16 @@ def test_qwen_memory_answer_generates_and_checks_citations(tokenizer):
     assert '海南' not in reply and '周末可能下雨' in reply
     assert session.last_generation['memory']['selection'] == 'invalid_output'
 
-    model.responses = ['{"quotes":[]}']
-    assert '没找到能确认' in session.reply('我们去过海南吗')
+    model.responses = ['{"quotes":[]}', '2']
+    reply = session.reply('我们去过海南吗')
+    assert reply == '这次找到的记录还不足以确认。你还记得地点或者当时提到的名字吗？'
     assert session.last_generation['memory']['selection'] == 'insufficient_evidence'
+    assert session.last_generation['memory']['follow_up'] == 'model_selected'
+    assert '周末可能下雨' not in model.prompts[-1] and 'Old persona' not in model.prompts[-1]
 
+    previous_calls = len(model.prompts)
     reply = session.reply('周末做什么', force_memory=True, raw_memory=True)
-    assert len(model.prompts) == 10 and '周末可能下雨' in reply
+    assert len(model.prompts) == previous_calls and '周末可能下雨' in reply
 
     answers_without_citations = ['{"quotes":["Q2"]}', '周六值班。', '你说周六要值班。']
     model.responses = answers_without_citations.copy()
@@ -270,9 +274,41 @@ def test_qwen_memory_answer_generates_and_checks_citations(tokenizer):
     assert '伪造引用' not in reply
     assert session.last_generation['memory']['synthesis_error'] == 'unknown_citation'
 
+    session.memory_show_evidence = True
+    model.responses = ['{"quotes":["Q2"]}', '证据不足。', '我们已经去过海南。']
+    reply = session.reply('我们去过海南吗')
+    assert '不足以确认' in reply and '你还记得一句原话或者一个关键词吗？' in reply
+    assert '周六上午要值班' in reply and '海南' not in reply
+    assert session.last_generation['memory']['insufficient_evidence_reason'] == 'answer_abstained'
+    assert session.last_generation['memory']['follow_up'] == 'default'
+    assert session.messages == old_history
+
+
+def test_qwen_memory_asks_follow_up_when_no_matches(tokenizer, monkeypatch):
+    class EmptyMemory:
+        def search(self, query):
+            return []
+
+    session = ChatSession(None, tokenizer, 'Helpful.', context_limit=512, max_new_tokens=64,
+                          memory=EmptyMemory(), memory_answer=True)
+    calls = []
+
+    def generate(inputs, limit):
+        calls.append(tokenizer.decode(inputs['input_ids'][0]))
+        return '1'
+
+    monkeypatch.setattr(session, 'generate_memory_text', generate)
+    reply = session.reply('我们以前去过哪里', force_memory=True)
+    assert reply == '这次找到的记录还不足以确认。你还记得大概是什么时候吗？'
+    assert len(calls) == 1 and '"excerpts": {}' in calls[0]
+    assert session.last_generation['memory']['insufficient_evidence_reason'] == 'no_excerpts'
+    raw = session.reply('我们以前去过哪里', force_memory=True, raw_memory=True)
+    assert '没有找到' in raw and len(calls) == 1
+
 
 def test_qwen_memory_caps_candidates_at_thirty_and_passes_ten_to_answer(tokenizer, monkeypatch):
-    session = ChatSession(None, tokenizer, 'Helpful.', context_limit=4096, max_new_tokens=256)
+    session = ChatSession(None, tokenizer, 'Helpful.', context_limit=4096, max_new_tokens=256,
+                          memory_show_evidence=True)
     session.last_generation = {'generated_tokens': 0, 'memory': {}}
     prompts = []
 
@@ -288,5 +324,10 @@ def test_qwen_memory_caps_candidates_at_thirty_and_passes_ten_to_answer(tokenize
     assert '历史原话30' in prompts[0] and '历史原话31' not in prompts[0]
     assert '历史原话10' in prompts[1] and '历史原话11' not in prompts[1]
     assert '档案记录了一次安排。 [Q10]' in reply
+    cited, other = reply.split('其他参考原话')
+    assert '历史原话10' in cited and '历史原话01' not in cited
+    assert all(f'历史原话{i:02d}' in other for i in range(1, 10))
+    assert '历史原话10' not in other and '历史原话11' not in reply
     assert session.last_generation['memory']['candidate_quotes'] == 30
     assert session.last_generation['memory']['answer_evidence_count'] == 10
+    assert session.last_generation['memory']['shown_evidence_count'] == 10

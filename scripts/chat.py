@@ -26,10 +26,13 @@ def main():
     parser.add_argument('--rag-token-budget', type=int, default=DEFAULT_EXCERPT_BUDGET, help='Token budget for displayed archive excerpts')
     parser.add_argument('--rag-answer', action='store_true', help='Let Qwen select evidence and generate a cited reply')
     parser.add_argument('--rag-preview', action='store_true', help='Show an explicitly unverified draft if Qwen omits citations')
+    parser.add_argument('--rag-show-evidence', action='store_true', help='Show all archive quotes sent to the RAG answer model')
     parser.add_argument('--rag-check', nargs='?', const='', metavar='QUERY', help='Validate the local index and optionally search, without Qwen')
     args = parser.parse_args()
     if args.rag_preview and not args.rag_answer:
         parser.error('--rag-preview requires --rag-answer')
+    if args.rag_show_evidence and not args.rag_answer:
+        parser.error('--rag-show-evidence requires --rag-answer')
     if args.rag_dir is None and (args.rag_check is not None or args.rag_answer):
         parser.error('--rag-check and --rag-answer require --rag-dir')
     if args.rag_token_budget < 1:
@@ -75,7 +78,7 @@ def main():
     session = ChatSession(model, tokenizer, prompt, limit, args.max_new_tokens, args.greedy,
                           args.repetition_penalty, args.no_repeat_ngram_size, memory=memory,
                           memory_token_budget=args.rag_token_budget, memory_answer=args.rag_answer,
-                          memory_preview=args.rag_preview)
+                          memory_preview=args.rag_preview, memory_show_evidence=args.rag_show_evidence)
     print('Ready. /reset: clear chat | /base: base model | /lora: adapter | /exit: quit')
     if memory is not None:
         if args.rag_answer:

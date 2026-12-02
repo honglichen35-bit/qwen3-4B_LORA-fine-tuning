@@ -267,17 +267,17 @@ conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config co
 
 ### 试用 Qwen 参与回忆对话
 
-启动时加 `--rag-answer`。回忆问题和 `/memory` 会让当前 Qwen 模型从本轮最多 30 条候选原话中选择最多 10 条。随后 Qwen 读取选中的证据，生成带引用的自然语言回答，终端同时显示引用对应的原话。两步都只使用当前问题和本轮证据。引用不存在或格式不符合要求时，程序回退到档案摘录。证据不足会提示补充关键词。用 `/memory-raw 问题` 查看候选原话。该模式默认最多检索 30 个事件，可用 `--rag-top-k` 调整事件上限。
+启动时加 `--rag-answer`。回忆问题和 `/memory` 会让当前 Qwen 模型从本轮最多 30 条候选原话中选择最多 10 条。随后 Qwen 读取选中的证据，生成带引用的自然语言回答，终端同时显示引用对应的原话。两步都只使用当前问题和本轮证据。引用不存在或格式不符合要求时，程序回退到档案摘录。证据不足时会说明无法确认，由 Qwen 根据问题选择一条安全的追问，例如询问时间或关键词。用 `/memory-raw 问题` 查看检索到的原话。该模式默认最多检索 30 个事件，可用 `--rag-top-k` 调整事件上限。
 
 ```powershell
-conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config configs/windows.yaml --rag-dir "$ragDir" --rag-answer --context-limit 4096 --diagnostics
+conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config configs/windows.yaml --rag-dir "$ragDir" --rag-answer --rag-show-evidence --context-limit 4096 --diagnostics
 ```
 
 `memory.synthesis=generated` 表示终端显示的是 Qwen 的生成回答。回答阶段接受句末带 `[Q编号]` 的自然语言，也兼容带引用的 JSON。格式或编号校验失败时，会在预算允许的情况下要求模型重新回答一次。若仍失败，终端会说明已回退到原话，`memory.synthesis_error` 会记录原因。
 
-`memory.candidate_quotes`、`memory.selected_quotes` 和 `memory.answer_evidence_count` 分别记录候选数、选中数和实际送入回答阶段的证据数，`memory.cited_message_ids` 将回答引用映射到消息 ID。实际数量受命中结果和 `--context-limit` 限制。程序校验引用编号是否有效，原话是否支持模型的具体表述仍需对照判断。
+`memory.candidate_quotes`、`memory.selected_quotes` 和 `memory.answer_evidence_count` 分别记录候选数、选中数和实际送入回答阶段的证据数，`memory.cited_message_ids` 将回答引用映射到消息 ID。默认只显示实际引用的原话。加 `--rag-show-evidence` 可展开模型看过的所有原话，其中没被引用的会单独标注，显示条数记在 `memory.shown_evidence_count`。实际数量受命中结果和 `--context-limit` 限制。程序校验引用编号是否有效，原话是否支持模型的具体表述仍需对照判断。
 
-调试时可加 `--rag-preview`，查看因缺少引用而被拦下的模型草稿。草稿会明确标为未通过引用校验，并列出模型参考的档案原话。`memory.synthesis=preview_only` 表示该输出是草稿。若模型写了不存在的引用或没有检索到证据，程序仍使用原有回退行为。可用 `/base` 和 `/lora` 对照两种模型的表现。
+调试时可加 `--rag-preview`，查看因缺少引用而被拦下的模型草稿。草稿会明确标为未通过引用校验，并列出模型参考的档案原话。`memory.synthesis=preview_only` 表示该输出是草稿。最终生成包含不存在的引用时，仍回退到档案摘录。`memory.synthesis=insufficient_evidence` 表示本轮资料不足，回复会说明无法确认并给出追问。若启用了 `--rag-show-evidence`，也会列出回答阶段看过的原话供核对。可用 `/base` 和 `/lora` 对照两种模型的表现。
 
 ## 对话重复的定位
 
