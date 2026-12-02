@@ -4,7 +4,7 @@ import json
 
 from _bootstrap import config_parser
 from src.chat import ChatSession, adapter_config, system_prompt
-from src.rag import DEFAULT_MIN_SCORE
+from src.rag import DEFAULT_EXCERPT_BUDGET, DEFAULT_MIN_SCORE, DEFAULT_TOP_K
 from src.utils import load_config
 
 
@@ -21,9 +21,9 @@ def main():
     parser.add_argument('--repetition-penalty', type=float, default=1.0, help='Optional decoding control; 1.0 leaves repetition unpenalized')
     parser.add_argument('--no-repeat-ngram-size', type=int, default=0, help='Optional ngram ban; 0 disables it')
     parser.add_argument('--rag-dir', type=Path, help='Local rag_memory_output directory containing the BGE memory export')
-    parser.add_argument('--rag-top-k', type=int, default=3, help='Maximum number of distinct memory events per search')
+    parser.add_argument('--rag-top-k', type=int, default=DEFAULT_TOP_K, help='Maximum number of distinct memory events per search')
     parser.add_argument('--rag-min-score', type=float, default=DEFAULT_MIN_SCORE, help='Minimum BGE cosine score (tune with local data)')
-    parser.add_argument('--rag-token-budget', type=int, default=384, help='Token budget for displayed archive excerpts')
+    parser.add_argument('--rag-token-budget', type=int, default=DEFAULT_EXCERPT_BUDGET, help='Token budget for displayed archive excerpts')
     parser.add_argument('--rag-check', nargs='?', const='', metavar='QUERY', help='Validate the local index and optionally search, without Qwen')
     args = parser.parse_args()
     if args.rag_check is not None and args.rag_dir is None:

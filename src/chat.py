@@ -5,6 +5,7 @@ import re
 from contextlib import nullcontext
 from pathlib import Path
 
+from .rag import DEFAULT_EXCERPT_BUDGET, MEMORY_QUESTION, archive_constraints
 
 def has_degenerate_repetition(text):
     """Flag long verbatim loops or four identical consecutive short lines."""
@@ -58,7 +59,8 @@ def adapter_config(config, adapter):
 
 class ChatSession:
     def __init__(self, model, tokenizer, system, context_limit=1024, max_new_tokens=256, greedy=False,
-                 repetition_penalty=1.0, no_repeat_ngram_size=0, *, memory=None, memory_token_budget=384):
+                 repetition_penalty=1.0, no_repeat_ngram_size=0, *, memory=None,
+                 memory_token_budget=DEFAULT_EXCERPT_BUDGET):
         if max_new_tokens < 1 or context_limit <= max_new_tokens:
             raise ValueError('Require 0 < max_new_tokens < context_limit')
         self.model = model
@@ -107,20 +109,34 @@ class ChatSession:
         metadata = {'queried': True, 'retrieved': len(hits), 'sources': []}
         heading = '找到以下可能相关的聊天原话。请根据原话判断实际发生了什么。'
         excerpts = []
-        for hit in hits:
+        used = len(self.tokenizer.encode(heading, add_special_tokens=False))
+        _, year, months = archive_constraints(user)
+        reserved = {item['message_id'] for hit in hits for item in hit.excerpts}
+        displayed = set()
+        for position, hit in enumerate(hits):
             citation = f'M{len(metadata["sources"]) + 1}'
-            message_ids = []
-            for item in hit.excerpts:
+            anchors = {item['message_id'] for item in hit.excerpts}
+            group = {}
+            context = self.memory.with_context(hit, reserved | displayed, year, months)
+            allowance = (self.memory_token_budget - used) // (len(hits) - position)
+            group_cost = 0
+            # Fit direct evidence first, then display the selected messages in archive order.
+            for order, item in sorted(enumerate(context), key=lambda pair: pair[1]['message_id'] not in anchors):
                 lines = [''.join(char for char in line if char.isprintable() or char == '\t')
                          for line in item['quote'].splitlines()]
                 text = '\n'.join(f'  > {line}' for line in lines)
                 excerpt = f'[{citation}] {item["archive_time"] or "时间未知"} {item["speaker"]}\n{text}'
-                candidate = '\n'.join([heading, *excerpts, excerpt])
-                if len(self.tokenizer.encode(candidate, add_special_tokens=False)) > self.memory_token_budget:
+                proposed = {**group, order: (item['message_id'], excerpt)}
+                candidate = '\n'.join([heading, *excerpts, *(proposed[i][1] for i in sorted(proposed))])
+                cost = len(self.tokenizer.encode(candidate, add_special_tokens=False)) - used
+                if cost > allowance or (not group and item['message_id'] not in anchors):
                     continue
-                excerpts.append(excerpt)
-                message_ids.append(item['message_id'])
-            if message_ids:
+                group, group_cost = proposed, cost
+            if group:
+                message_ids = [group[i][0] for i in sorted(group)]
+                excerpts.extend(group[i][1] for i in sorted(group))
+                used += group_cost
+                displayed.update(message_ids)
                 metadata['sources'].append({'citation': citation, 'kind': hit.kind,
                                             'event_id': hit.event_id, 'score': round(hit.score, 4),
                                             'message_ids': list(dict.fromkeys(message_ids))})
@@ -134,8 +150,6 @@ class ChatSession:
     def reply(self, user, streamer=None, notice=None, *, force_memory=False):
         import torch
         if self.memory is not None:
-            from .rag import MEMORY_QUESTION
-
             if force_memory or MEMORY_QUESTION.search(user):
                 return self.recall(user)
         messages, inputs, removed = self.prepare(user)

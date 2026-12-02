@@ -97,6 +97,9 @@ def test_recall_only_displays_archive_and_ignores_generated_history(tokenizer):
     class Memory:
         queries = []
 
+        def with_context(self, hit, seen, year, months):
+            return hit.excerpts
+
         def search(self, query):
             self.queries.append(query)
             return [MemoryHit('dialogue', 'evt', 0.82, ({'message_id': 'm1', 'quote': '周末要值班',
@@ -133,6 +136,9 @@ def test_recall_only_displays_archive_and_ignores_generated_history(tokenizer):
 
 def test_memory_budget_skips_oversized_excerpts_without_dropping_history(tokenizer):
     class Memory:
+        def with_context(self, hit, seen, year, months):
+            return hit.excerpts
+
         def search(self, query):
             return [MemoryHit('event', 'evt', 0.8, ({'message_id': 'm1', 'quote': '长段落' * 500,
                                                      'speaker': '女友', 'archive_time': None},))]
@@ -143,3 +149,37 @@ def test_memory_budget_skips_oversized_excerpts_without_dropping_history(tokeniz
     assert session.last_generation['memory'] == {'queried': True, 'retrieved': 1, 'sources': []}
     assert session.last_generation['generated_tokens'] == 0
     assert len(session.messages) == 1
+
+
+def test_context_keeps_adjacent_messages_in_order_and_requested_month(memory_export, monkeypatch):
+    index = MemoryIndex(memory_export)
+    assert index.top_k == 10
+    before = {'message_id': 'before', 'archive_time': '2025-08-01', 'quote': 'before'}
+    anchor = {'message_id': 'anchor', 'archive_time': '2025-08-02', 'quote': 'match'}
+    outside = {'message_id': 'outside', 'archive_time': '2025-09-01', 'quote': 'next month'}
+    index.message_order = {'before': 1, 'anchor': 2, 'outside': 3}
+    monkeypatch.setattr(index, 'excerpts', lambda row: iter([outside, before, anchor]))
+    hit = MemoryHit('event', 'e1', 0.8, (anchor,))
+    assert index.with_context(hit, set(), 2025, ('08',)) == (before, anchor)
+    assert index.with_context(hit, {'before'}, 2025, ('08',)) == (anchor,)
+
+
+def test_recall_budget_leaves_room_for_tenth_event(tokenizer):
+    class Memory:
+        def search(self, query):
+            return [MemoryHit('event', f'e{i}', 0.8, ({'message_id': f'm{i}', 'speaker': '男友',
+                                                       'archive_time': '2025-08-01', 'quote': '我们约好今天下午见'},))
+                    for i in range(10)]
+
+        def with_context(self, hit, seen, year, months):
+            if hit.event_id == 'e0':
+                extra = ({'message_id': f'c{i}', 'speaker': '女友', 'archive_time': '2025-08-01',
+                          'quote': '下班之后我们可以在附近找个地方慢慢聊。' * 5} for i in range(30))
+                return (*hit.excerpts, *extra)
+            return hit.excerpts
+
+    session = ChatSession(None, tokenizer, 'Helpful.', memory=Memory())
+    reply = session.recall('测试检索')
+    assert '[M10]' in reply
+    assert len(session.last_generation['memory']['sources']) == 10
+    assert len(tokenizer.encode(reply, add_special_tokens=False)) <= session.memory_token_budget

@@ -1,6 +1,7 @@
 """Read-only search over the existing BGE memory export."""
 import json
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -10,6 +11,9 @@ from .utils import file_hash
 DIMENSION = 512
 ROW_BYTES = DIMENSION * 4
 DEFAULT_MIN_SCORE = 0.45
+DEFAULT_TOP_K = 10
+DEFAULT_EXCERPT_BUDGET = 4096
+CONTEXT_NEIGHBORS = 3
 QUERY_PREFIX = '为这个句子生成表示以用于检索相关文章：'
 MODEL_DIR = 'models/bge-small-zh-v1.5'
 MESSAGES = 'intermediate/sorted_messages.jsonl'
@@ -96,7 +100,7 @@ class MemoryHit:
 
 
 class MemoryIndex:
-    def __init__(self, directory, *, top_k=3, min_score=DEFAULT_MIN_SCORE):
+    def __init__(self, directory, *, top_k=DEFAULT_TOP_K, min_score=DEFAULT_MIN_SCORE):
         import numpy as np
 
         if top_k < 1 or not 0 <= min_score <= 1:
@@ -123,6 +127,7 @@ class MemoryIndex:
             check_hash(self.model_dir / name, config['model_files_sha256'][name])
 
         self.rows, self.vectors = {}, {}
+        self.dialogue_by_event = defaultdict(list)
         message_ids = set()
         all_vector_ids = set()
         for kind, metadata in INDEXES.items():
@@ -140,6 +145,8 @@ class MemoryIndex:
                     raise ValueError(f'Invalid RAG source metadata: {kind} row {i}')
                 all_vector_ids.add(row['vector_id'])
                 message_ids.update(ids)
+                if kind == 'dialogue':
+                    self.dialogue_by_event[row['event_id']].append(row)
             values = np.memmap(root / vector_path, dtype='<f4', mode='r', shape=(len(rows), DIMENSION))
             if not np.isfinite(values).all() or not np.allclose(np.linalg.norm(values, axis=1), 1.0, atol=1e-5):
                 raise ValueError(f'Invalid or non-normalized RAG vectors: {kind}')
@@ -156,6 +163,7 @@ class MemoryIndex:
             self.messages[mid] = (message['speaker'], message['timestamp_iso'], message['semantic_content'])
         if message_ids != set(self.messages):
             raise ValueError('RAG index references missing source messages')
+        self.message_order = {mid: i for i, mid in enumerate(self.messages)}
 
     def excerpts(self, row):
         for part in row['parts']:
@@ -202,3 +210,20 @@ class MemoryIndex:
             if len(hits) == self.top_k:
                 break
         return hits
+
+    def with_context(self, hit, seen, year, months):
+        """Include nearby indexed messages from the same event in archive order."""
+        anchors = {item['message_id'] for item in hit.excerpts}
+        nearby_quotes = {item['message_id']: item for item in hit.excerpts}
+        for row in self.dialogue_by_event.get(hit.event_id, []):
+            for item in self.excerpts(row):
+                nearby_quotes.setdefault(item['message_id'], item)
+        ordered = sorted(nearby_quotes, key=self.message_order.__getitem__)
+        positions = {mid: i for i, mid in enumerate(ordered)}
+        selected = set()
+        for mid in anchors:
+            i = positions[mid]
+            selected.update(ordered[max(0, i - CONTEXT_NEIGHBORS):i + CONTEXT_NEIGHBORS + 1])
+        return tuple(nearby_quotes[mid] for mid in ordered if mid in selected
+                     and (mid in anchors or mid not in seen)
+                     and matches_archive_date(nearby_quotes[mid]['archive_time'], year, months))
