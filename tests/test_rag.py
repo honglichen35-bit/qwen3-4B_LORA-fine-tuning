@@ -185,18 +185,17 @@ def test_recall_budget_leaves_room_for_tenth_event(tokenizer):
     assert len(tokenizer.encode(reply, add_special_tokens=False)) <= session.memory_token_budget
 
 
-def test_qwen_memory_answer_selects_only_valid_archive_quotes(tokenizer):
+def test_qwen_memory_answer_generates_and_checks_citations(tokenizer):
     torch = pytest.importorskip('torch')
 
     class Model:
         device = 'cpu'
-        response = '{"quotes":["Q2"]}'
-        calls = 0
+        responses = ['{"quotes":["Q2"]}', '{"reply":[{"text":"记得，你说周六上午得值班。","quotes":["Q2"]}]}']
+        prompts = []
 
         def generate(self, input_ids, **kwargs):
-            self.calls += 1
-            self.prompt = tokenizer.decode(input_ids[0])
-            tokens = tokenizer.encode(self.response, add_special_tokens=False) + [tokenizer.eos_token_id]
+            self.prompts.append(tokenizer.decode(input_ids[0]))
+            tokens = tokenizer.encode(self.responses.pop(0), add_special_tokens=False) + [tokenizer.eos_token_id]
             return torch.cat([input_ids, torch.tensor([tokens])], dim=1)
 
     class Memory:
@@ -217,21 +216,51 @@ def test_qwen_memory_answer_selects_only_valid_archive_quotes(tokenizer):
                    {'role': 'assistant', 'content': '我们去过海南'}]
     session.messages = old_history.copy()
     reply = session.reply('我们聊过哪些周末安排', force_memory=True)
+    assert reply.startswith('记得，你说周六上午得值班。 [Q2]')
     assert '周六上午要值班' in reply and '周末可能下雨' not in reply
-    assert '海南' not in model.prompt and 'Old persona' not in model.prompt
-    assert model.prompt.count('<|im_start|>system\n') == 1
+    assert all('海南' not in prompt and 'Old persona' not in prompt for prompt in model.prompts)
+    assert all(prompt.count('<|im_start|>system\n') == 1 for prompt in model.prompts)
+    assert '周末可能下雨' in model.prompts[0] and '周末可能下雨' not in model.prompts[1]
     assert session.messages == old_history
     assert session.last_generation['generated_tokens'] > 0
     assert session.last_generation['memory']['selected_message_ids'] == ['m2']
+    assert session.last_generation['memory']['cited_message_ids'] == {'Q2': 'm2'}
+    assert session.last_generation['memory']['synthesis'] == 'generated'
 
-    model.response = '{"quotes":["Q999"],"answer":"我们去过海南"}'
+    model.responses = ['{"quotes":["Q2"]}', '{"reply":[{"text":"我们去过海南","quotes":["Q1"]}]}']
+    reply = session.reply('我们去过海南吗')
+    assert '海南' not in reply and '周六上午要值班' in reply
+    assert session.last_generation['memory']['synthesis'] == 'invalid_output'
+
+    model.responses = ['{"quotes":["Q999"],"answer":"我们去过海南"}']
     reply = session.reply('我们去过海南吗')
     assert '海南' not in reply and '周末可能下雨' in reply
     assert session.last_generation['memory']['selection'] == 'invalid_output'
 
-    model.response = '{"quotes":[]}'
+    model.responses = ['{"quotes":[]}']
     assert '没找到能确认' in session.reply('我们去过海南吗')
     assert session.last_generation['memory']['selection'] == 'insufficient_evidence'
 
     reply = session.reply('周末做什么', force_memory=True, raw_memory=True)
-    assert model.calls == 3 and '周末可能下雨' in reply
+    assert len(model.prompts) == 6 and '周末可能下雨' in reply
+
+
+def test_qwen_memory_caps_candidates_at_thirty_and_passes_ten_to_answer(tokenizer, monkeypatch):
+    session = ChatSession(None, tokenizer, 'Helpful.', context_limit=4096, max_new_tokens=256)
+    session.last_generation = {'generated_tokens': 0, 'memory': {}}
+    prompts = []
+
+    def generate(inputs, limit):
+        prompts.append(tokenizer.decode(inputs['input_ids'][0]))
+        if len(prompts) == 1:
+            return {'quotes': [f'Q{i}' for i in range(1, 11)]}
+        return {'reply': [{'text': '档案记录了一次安排。', 'quotes': ['Q10']}]}
+
+    monkeypatch.setattr(session, 'generate_memory_json', generate)
+    entries = [(f'm{i}', f'2025-01-01 男友 历史原话{i:02d}') for i in range(1, 36)]
+    reply = session.answer_from_memory('我们谈过什么', [entries], 'Archive fallback')
+    assert '历史原话30' in prompts[0] and '历史原话31' not in prompts[0]
+    assert '历史原话10' in prompts[1] and '历史原话11' not in prompts[1]
+    assert '档案记录了一次安排。 [Q10]' in reply
+    assert session.last_generation['memory']['candidate_quotes'] == 30
+    assert session.last_generation['memory']['answer_evidence_count'] == 10

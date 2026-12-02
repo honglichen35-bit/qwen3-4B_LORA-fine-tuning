@@ -267,13 +267,13 @@ conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config co
 
 ### 试用 Qwen 参与回忆对话
 
-启动时加 `--rag-answer`。回忆问题和 `/memory` 会让当前 Qwen 模型根据问题，从检索出的原话中选择最多 4 条。回复由一段简短口语和所选原话组成，档案事实保留原文。Qwen 的输入只包含当前问题与检索证据。模型选择的编号必须来自本轮证据，否则回退到档案摘录。证据不足会提示补充关键词。用 `/memory-raw 问题` 查看完整候选原话，可与模型选择进行对照。
+启动时加 `--rag-answer`。回忆问题和 `/memory` 会让当前 Qwen 模型从本轮最多 30 条候选原话中选择最多 10 条。随后 Qwen 读取选中的证据，生成带引用的自然语言回答，终端同时显示引用对应的原话。两步都只使用当前问题和本轮证据。引用不存在或格式不符合要求时，程序回退到档案摘录。证据不足会提示补充关键词。用 `/memory-raw 问题` 查看候选原话。该模式默认最多检索 30 个事件，可用 `--rag-top-k` 调整事件上限。
 
 ```powershell
-conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config configs/windows.yaml --rag-dir "$ragDir" --rag-answer --diagnostics
+conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config configs/windows.yaml --rag-dir "$ragDir" --rag-answer --context-limit 4096 --diagnostics
 ```
 
-`memory.selection` 显示模型是否选到了证据，`memory.selected_message_ids` 可回查实际选出的原话，`memory.sources` 保留档案摘录的来源列表。提示长度受 `--context-limit` 限制，显存允许时可设为 `4096` 让模型读取更多候选原话。模型仍可能选错相关证据，请根据原话判断。
+`memory.synthesis=generated` 表示终端显示的是 Qwen 的生成回答。`memory.candidate_quotes`、`memory.selected_quotes` 和 `memory.answer_evidence_count` 分别记录候选数、选中数和实际送入回答阶段的证据数，`memory.cited_message_ids` 将回答引用映射到消息 ID。实际数量受命中结果和 `--context-limit` 限制。程序校验引用编号是否有效，原话是否支持模型的具体表述仍需对照判断。
 
 ## 对话重复的定位
 

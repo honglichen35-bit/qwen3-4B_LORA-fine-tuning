@@ -3,7 +3,7 @@ from pathlib import Path
 import json
 
 from _bootstrap import config_parser
-from src.chat import ChatSession, adapter_config, system_prompt
+from src.chat import MEMORY_CANDIDATE_LIMIT, ChatSession, adapter_config, system_prompt
 from src.rag import DEFAULT_EXCERPT_BUDGET, DEFAULT_MIN_SCORE, DEFAULT_TOP_K
 from src.utils import load_config
 
@@ -21,10 +21,10 @@ def main():
     parser.add_argument('--repetition-penalty', type=float, default=1.0, help='Optional decoding control; 1.0 leaves repetition unpenalized')
     parser.add_argument('--no-repeat-ngram-size', type=int, default=0, help='Optional ngram ban; 0 disables it')
     parser.add_argument('--rag-dir', type=Path, help='Local rag_memory_output directory containing the BGE memory export')
-    parser.add_argument('--rag-top-k', type=int, default=DEFAULT_TOP_K, help='Maximum number of distinct memory events per search')
+    parser.add_argument('--rag-top-k', type=int, help='Maximum number of distinct memory events (10 normally, 30 with --rag-answer)')
     parser.add_argument('--rag-min-score', type=float, default=DEFAULT_MIN_SCORE, help='Minimum BGE cosine score (tune with local data)')
     parser.add_argument('--rag-token-budget', type=int, default=DEFAULT_EXCERPT_BUDGET, help='Token budget for displayed archive excerpts')
-    parser.add_argument('--rag-answer', action='store_true', help='Let Qwen select evidence for a short memory reply')
+    parser.add_argument('--rag-answer', action='store_true', help='Let Qwen select evidence and generate a cited reply')
     parser.add_argument('--rag-check', nargs='?', const='', metavar='QUERY', help='Validate the local index and optionally search, without Qwen')
     args = parser.parse_args()
     if args.rag_dir is None and (args.rag_check is not None or args.rag_answer):
@@ -36,7 +36,10 @@ def main():
         from src.rag import MemoryIndex
 
         try:
-            memory = MemoryIndex(args.rag_dir, top_k=args.rag_top_k, min_score=args.rag_min_score)
+            top_k = args.rag_top_k
+            if top_k is None:
+                top_k = MEMORY_CANDIDATE_LIMIT if args.rag_answer else DEFAULT_TOP_K
+            memory = MemoryIndex(args.rag_dir, top_k=top_k, min_score=args.rag_min_score)
             if args.rag_check is not None:
                 result = {'counts': {kind: len(rows) for kind, rows in memory.rows.items()}}
                 if args.rag_check:
@@ -72,7 +75,7 @@ def main():
     print('Ready. /reset: clear chat | /base: base model | /lora: adapter | /exit: quit')
     if memory is not None:
         if args.rag_answer:
-            print('Qwen selects memory evidence. /memory <question> to ask; /memory-raw <question> for archive excerpts.')
+            print('Qwen answers with selected memory evidence. /memory <question> to ask; /memory-raw <question> for archive excerpts.')
         else:
             print('Local memory returns archive excerpts. /memory <question> forces lookup.')
     print('System prompt: ' + (str(args.system_file) if args.system_file else 'first training sample system message'))
