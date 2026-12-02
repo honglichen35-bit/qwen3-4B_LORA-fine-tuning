@@ -225,6 +225,46 @@ conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config co
 
 若训练数据移走或需要自定义人设，将纯文本 System Prompt 保存成 UTF-8 文件，并增加 `--system-file 路径`。若包含私人信息，放入忽略的 `data/` 目录。Linux 激活环境后也可使用 `python scripts/chat.py --config configs/server.yaml`。本地测试只使用随机微型模型验证生成、Adapter 切换、历史管理和版本选择；真实微调效果需训练结束后人工比较。
 
+## 接入本地聊天记忆（RAG）
+
+给 `scripts/chat.py` 加 `--rag-dir`，可在推理时检索已有的 BGE 对话和事件索引，适用于基础模型和 LoRA。BGE 在 CPU 上编码查询，采用索引构建时的查询前缀、CLS pooling 和 L2 归一化。程序校验导出格式、文件哈希、向量行和来源字段，再用余弦相似度查找片段，并按事件和原消息去重。
+
+本机目录可以直接使用。若在 Windows GPU 服务器运行，将下面的文件按原相对路径复制到服务器仓库下的 `data/rag_memory_output`，保留完整的 BGE 模型目录。通过远程桌面或课题组的私有文件传输渠道复制。
+
+```text
+data/rag_memory_output/
+  models/embedding_config.json
+  models/bge-small-zh-v1.5/
+  embeddings/dialogue_vectors.f32
+  embeddings/event_vectors.f32
+  processed/memory_chunks.jsonl
+  processed/event_embeddings.jsonl
+  intermediate/sorted_messages.jsonl
+```
+
+仓库根目录下先验证索引，可附加测试问题。检查只运行 BGE，输出分数和事件 ID。
+
+```powershell
+$ragDir = (Resolve-Path .\data\rag_memory_output).Path
+conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --rag-dir "$ragDir" --rag-check "还记得我们以前聊过吃什么吗？"
+```
+
+使用已有的 Qwen 缓存和 LoRA，启动带记忆的聊天。
+
+```powershell
+$env:HF_HOME = "$PWD/cache/huggingface"
+$env:HF_HUB_OFFLINE = "1"
+conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config configs/windows.yaml --rag-dir "$ragDir" --diagnostics
+```
+
+本机数据目录可以用 `--rag-dir "D:/c++项目/手机agent/聊天记录/rag_memory_output"`；服务器改用该机器上的实际路径。用 `--config` 和 `--adapter` 选择已有实验。Linux 环境可直接运行 `python -u scripts/chat.py` 并传入相同参数。
+
+出现 `You>` 后，可以输入 `/memory 我们以前聊过哪些周末安排？` 强制检索。“你还记得……”等明确的回忆问题也会自动触发。普通闲聊沿用原聊天流程。`--diagnostics` 的 `memory` 字段显示实际进入提示的 `[M1]` 等引用编号、事件 ID、消息 ID 和相似度。可按消息 ID 在私有 `sorted_messages.jsonl` 中核对。
+
+摘录使用来源消息的 `semantic_content`、说话人和归档时间，事件标题作为未经人工确认的候选信息。资料只在当前轮传入 Qwen 提示。缺少可注入证据时，聊天会请用户补充关键词。相似度只是检索排序信号，回答仍需结合原话核对。
+
+默认 `--rag-top-k 3 --rag-min-score 0.45 --rag-token-budget 384`。阈值基于少量本地样例起步，可按实际命中情况调整。额度包括记忆指令和摘录，并受整体 `--context-limit` 约束。聊天历史较长时可 `/reset`，或在 GPU 显存允许时提高 `--context-limit`。索引、原话、模型文件和这些运行产物保存在 Git 忽略的目录中。
+
 ## 对话重复的定位
 
 先用原始采样设置排查：退出聊天后拉取最新代码，使用 `--no-stream --diagnostics --max-new-tokens 64`。非流式模式只打印一次最终解码内容；诊断输出实际生成 Token 数、EOS ID、是否因 EOS 结束、是否达到长度上限。`hit_token_limit=true` 且没有 EOS 表示这次生成未主动停止，不等于 EOS 配置必然错误。

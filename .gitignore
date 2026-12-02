@@ -10,6 +10,8 @@ outputs/
 logs/
 checkpoints/
 cache/
+rag_memory_output/
+*.f32
 models/
 *.jsonl
 *.safetensors

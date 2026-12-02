@@ -4,6 +4,7 @@ import json
 
 from _bootstrap import config_parser
 from src.chat import ChatSession, adapter_config, system_prompt
+from src.rag import DEFAULT_MIN_SCORE
 from src.utils import load_config
 
 
@@ -19,7 +20,31 @@ def main():
     parser.add_argument('--diagnostics', action='store_true', help='Print actual generated token count and EOS status')
     parser.add_argument('--repetition-penalty', type=float, default=1.0, help='Optional decoding control; 1.0 leaves repetition unpenalized')
     parser.add_argument('--no-repeat-ngram-size', type=int, default=0, help='Optional ngram ban; 0 disables it')
+    parser.add_argument('--rag-dir', type=Path, help='Local rag_memory_output directory containing the BGE memory export')
+    parser.add_argument('--rag-top-k', type=int, default=3, help='Maximum number of distinct memory events per search')
+    parser.add_argument('--rag-min-score', type=float, default=DEFAULT_MIN_SCORE, help='Minimum BGE cosine score (tune with local data)')
+    parser.add_argument('--rag-token-budget', type=int, default=384, help='Qwen prompt tokens available for memory and its instructions')
+    parser.add_argument('--rag-check', nargs='?', const='', metavar='QUERY', help='Validate the local index and optionally search, without Qwen')
     args = parser.parse_args()
+    if args.rag_check is not None and args.rag_dir is None:
+        parser.error('--rag-check requires --rag-dir')
+    if args.rag_token_budget < 1:
+        parser.error('--rag-token-budget must be positive')
+    memory = None
+    if args.rag_dir is not None:
+        from src.rag import MemoryIndex
+
+        try:
+            memory = MemoryIndex(args.rag_dir, top_k=args.rag_top_k, min_score=args.rag_min_score)
+            if args.rag_check is not None:
+                result = {'counts': {kind: len(rows) for kind, rows in memory.rows.items()}}
+                if args.rag_check:
+                    result['hits'] = [{'kind': hit.kind, 'event_id': hit.event_id, 'score': round(hit.score, 4),
+                                       'excerpts': len(hit.excerpts)} for hit in memory.search(args.rag_check)]
+                print(json.dumps(result, indent=2))
+                return
+        except (OSError, ValueError, KeyError) as exc:
+            parser.error(f'RAG setup failed: {exc}')
     config = load_config(args.config)
     adapter = Path(args.adapter) if args.adapter else Path(config['training']['output_dir']) / 'best_checkpoint'
     config = adapter_config(config, adapter)
@@ -41,8 +66,11 @@ def main():
     model.eval()
     model.config.use_cache = True
     session = ChatSession(model, tokenizer, prompt, limit, args.max_new_tokens, args.greedy,
-                          args.repetition_penalty, args.no_repeat_ngram_size)
+                          args.repetition_penalty, args.no_repeat_ngram_size, memory=memory,
+                          memory_token_budget=args.rag_token_budget)
     print('Ready. /reset: clear chat | /base: base model | /lora: adapter | /exit: quit')
+    if memory is not None:
+        print('Local memory enabled for explicit recall questions. /memory <question> forces lookup.')
     print('System prompt: ' + (str(args.system_file) if args.system_file else 'first training sample system message'))
     while True:
         try:
@@ -62,11 +90,18 @@ def main():
             session.set_base(user == '/base')
             print(('Base model' if session.base else 'LoRA adapter') + '; conversation cleared.')
             continue
+        force_memory = user == '/memory' or user.startswith('/memory ')
+        if force_memory:
+            user = user.removeprefix('/memory').strip()
+            if memory is None or not user:
+                print('Usage: /memory <question> (start chat with --rag-dir).')
+                continue
         try:
             print('Assistant> ', end='', flush=True)
             streamer = None if args.no_stream else TextStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
-            answer = session.reply(user, streamer, lambda n: print(f'\n[Context: removed {n} oldest complete turn(s)]', flush=True))
-            if args.no_stream:
+            answer = session.reply(user, streamer, lambda n: print(f'\n[Context: removed {n} oldest complete turn(s)]', flush=True),
+                                   force_memory=force_memory)
+            if args.no_stream or session.last_generation['generated_tokens'] == 0:
                 print(answer)
             if session.last_generation['degenerate_repetition_detected']:
                 print('[Repeated output detected; this turn was NOT added to history. Use /reset to clear earlier context.]')
