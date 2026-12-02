@@ -273,7 +273,9 @@ conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config co
 conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config configs/windows.yaml --rag-dir "$ragDir" --rag-answer --context-limit 4096 --diagnostics
 ```
 
-`memory.synthesis=generated` 表示终端显示的是 Qwen 的生成回答。`memory.candidate_quotes`、`memory.selected_quotes` 和 `memory.answer_evidence_count` 分别记录候选数、选中数和实际送入回答阶段的证据数，`memory.cited_message_ids` 将回答引用映射到消息 ID。实际数量受命中结果和 `--context-limit` 限制。程序校验引用编号是否有效，原话是否支持模型的具体表述仍需对照判断。
+`memory.synthesis=generated` 表示终端显示的是 Qwen 的生成回答。回答阶段接受句末带 `[Q编号]` 的自然语言，也兼容带引用的 JSON。格式或编号校验失败时，会在预算允许的情况下要求模型重新回答一次。若仍失败，终端会说明已回退到原话，`memory.synthesis_error` 会记录原因。
+
+`memory.candidate_quotes`、`memory.selected_quotes` 和 `memory.answer_evidence_count` 分别记录候选数、选中数和实际送入回答阶段的证据数，`memory.cited_message_ids` 将回答引用映射到消息 ID。实际数量受命中结果和 `--context-limit` 限制。程序校验引用编号是否有效，原话是否支持模型的具体表述仍需对照判断。
 
 ## 对话重复的定位
 

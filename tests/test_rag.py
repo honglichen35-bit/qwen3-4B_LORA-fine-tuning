@@ -190,7 +190,7 @@ def test_qwen_memory_answer_generates_and_checks_citations(tokenizer):
 
     class Model:
         device = 'cpu'
-        responses = ['{"quotes":["Q2"]}', '{"reply":[{"text":"记得，你说周六上午得值班。","quotes":["Q2"]}]}']
+        responses = ['{"quotes":["Q2"]}', '记得，你说周六上午得值班。[Q2]']
         prompts = []
 
         def generate(self, input_ids, **kwargs):
@@ -227,10 +227,17 @@ def test_qwen_memory_answer_generates_and_checks_citations(tokenizer):
     assert session.last_generation['memory']['cited_message_ids'] == {'Q2': 'm2'}
     assert session.last_generation['memory']['synthesis'] == 'generated'
 
-    model.responses = ['{"quotes":["Q2"]}', '{"reply":[{"text":"我们去过海南","quotes":["Q1"]}]}']
+    model.responses = ['{"quotes":["Q2"]}', '这次回答漏了引用。', '你提到过周六上午值班。[Q2]']
+    reply = session.reply('我们聊过哪些周末安排', force_memory=True)
+    assert reply.startswith('你提到过周六上午值班。 [Q2]')
+    assert session.last_generation['memory']['first_synthesis_error'] == 'missing_citation'
+    assert session.last_generation['memory']['synthesis_retried'] is True
+
+    model.responses = ['{"quotes":["Q2"]}', '我们去过海南。[Q1]', '我们去过海南。[Q999]']
     reply = session.reply('我们去过海南吗')
     assert '海南' not in reply and '周六上午要值班' in reply
     assert session.last_generation['memory']['synthesis'] == 'invalid_output'
+    assert session.last_generation['memory']['synthesis_error'] == 'unknown_citation'
 
     model.responses = ['{"quotes":["Q999"],"answer":"我们去过海南"}']
     reply = session.reply('我们去过海南吗')
@@ -242,7 +249,7 @@ def test_qwen_memory_answer_generates_and_checks_citations(tokenizer):
     assert session.last_generation['memory']['selection'] == 'insufficient_evidence'
 
     reply = session.reply('周末做什么', force_memory=True, raw_memory=True)
-    assert len(model.prompts) == 6 and '周末可能下雨' in reply
+    assert len(model.prompts) == 10 and '周末可能下雨' in reply
 
 
 def test_qwen_memory_caps_candidates_at_thirty_and_passes_ten_to_answer(tokenizer, monkeypatch):
@@ -253,10 +260,10 @@ def test_qwen_memory_caps_candidates_at_thirty_and_passes_ten_to_answer(tokenize
     def generate(inputs, limit):
         prompts.append(tokenizer.decode(inputs['input_ids'][0]))
         if len(prompts) == 1:
-            return {'quotes': [f'Q{i}' for i in range(1, 11)]}
-        return {'reply': [{'text': '档案记录了一次安排。', 'quotes': ['Q10']}]}
+            return json.dumps({'quotes': [f'Q{i}' for i in range(1, 11)]})
+        return '档案记录了一次安排。[Q10]'
 
-    monkeypatch.setattr(session, 'generate_memory_json', generate)
+    monkeypatch.setattr(session, 'generate_memory_text', generate)
     entries = [(f'm{i}', f'2025-01-01 男友 历史原话{i:02d}') for i in range(1, 36)]
     reply = session.answer_from_memory('我们谈过什么', [entries], 'Archive fallback')
     assert '历史原话30' in prompts[0] and '历史原话31' not in prompts[0]
