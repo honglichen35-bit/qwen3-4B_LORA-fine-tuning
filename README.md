@@ -225,6 +225,8 @@ conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config co
 
 若训练数据移走或需要自定义人设，将纯文本 System Prompt 保存成 UTF-8 文件，并增加 `--system-file 路径`。若包含私人信息，放入忽略的 `data/` 目录。Linux 激活环境后也可使用 `python scripts/chat.py --config configs/server.yaml`。本地测试只使用随机微型模型验证生成、Adapter 切换、历史管理和版本选择；真实微调效果需训练结束后人工比较。
 
+在现有聊天启动命令中加 `--system-file configs/virtual_boyfriend.txt`，普通对话就会使用随仓库提供的虚拟男友人设。提示词要求用亲昵的口语聊天，并避免声称做饭、接人等需要现实行动的事。该设置在推理时加载，使用已有权重即可。
+
 ## 接入本地聊天记忆（RAG）
 
 给 `scripts/chat.py` 加 `--rag-dir`，可在推理时检索已有的 BGE 对话和事件索引，适用于基础模型和 LoRA。BGE 在 CPU 上编码查询，采用索引构建时的查询前缀、CLS pooling 和 L2 归一化。程序校验导出格式、文件哈希、向量行和来源字段，再用余弦相似度查找片段，并按事件和原消息去重。
