@@ -1,0 +1,21 @@
+model:
+  name: Qwen/Qwen3-4B
+  revision: 1cfa9a7208912126459214e8b04321603b3df60c
+data:
+  train_file: outputs/distill_v1/student/train.jsonl
+  validation_file: outputs/distill_v1/student/validation.jsonl
+training:
+  output_dir: outputs/qwen3_4b_distilled_v1
+  num_train_epochs: 2
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 16
+  max_length: 1024
+  learning_rate: 0.00001
+  warmup_ratio: 0.05
+  weight_decay: 0.01
+  seed: 42
+lora:
+  r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]

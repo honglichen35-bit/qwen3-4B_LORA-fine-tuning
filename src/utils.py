@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load_config(path):
+def read_settings(path):
     import yaml
     from dotenv import load_dotenv
     load_dotenv(ROOT / '.env', override=False, encoding='utf-8-sig')
@@ -27,7 +27,11 @@ def load_config(path):
             return re.sub(r'\$\{([A-Z_]+)\}', replace, value)
         return value
 
-    config = expand(config)
+    return expand(config)
+
+
+def load_config(path):
+    config = read_settings(path)
     if config['model']['name'] != 'Qwen/Qwen3-4B':
         raise ValueError('This project requires Qwen/Qwen3-4B')
     for key in ('max_length', 'per_device_train_batch_size', 'gradient_accumulation_steps', 'num_train_epochs'):

@@ -1,0 +1,19 @@
+teacher:
+  name: Qwen/Qwen3.8-27B
+  revision: 37561816e66b5b9153b1b64c10968c18c1e6f4a0
+  max_length: 1024
+  rank: 8
+  alpha: 16
+  dropout: 0.05
+  epochs: 1
+  learning_rate: 0.00002
+  gradient_accumulation_steps: 16
+  max_new_tokens: 96
+data:
+  train_file: ${TRAIN_FILE}
+  validation_file: ${VAL_FILE}
+  persona: configs/virtual_boyfriend.txt
+  prompts: configs/distill_questions.txt
+  real_fraction: 0.2
+run_dir: outputs/distill_v1
+seed: 42

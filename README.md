@@ -1,6 +1,69 @@
 # Qwen3-4B LoRA 聊天微调工程
 
-本项目供 Windows 本地开发、Git 同步代码、单张 RTX 4090 正式训练使用。支持 Linux，以及通过 `--allow-windows-training` 显式启用的 Windows 原生训练。基础模型固定为 `Qwen/Qwen3-4B`。普通本地检查不下载正式模型权重，也不启动正式训练。
+本项目供 Windows 本地开发、Git 同步代码、单张 RTX 4090 正式训练使用。支持 Linux，以及通过 `--allow-windows-training` 显式启用的 Windows 原生训练。学生模型固定为 `Qwen/Qwen3-4B`。可选的独立教师流程使用 `Qwen/Qwen3.8-27B`。
+
+## 27B 教师微调与离线蒸馏
+
+在服务器项目根目录逐段执行，每段成功后继续。复用已有的 `qwen-lora` 学生环境、根目录 `.env` 的 `TRAIN_FILE` 和 `VAL_FILE`。原始文件各行应为包含 system、user、assistant 的 messages 对话。教师和学生统一使用 `configs/virtual_boyfriend.txt`。第一步离线检查数据并统计可用问题。
+
+```powershell
+Set-Location "$env:USERPROFILE\qwen3-lora"
+conda run --no-capture-output -n qwen-lora python -u scripts/distill.py prepare
+```
+
+### 1. 安装独立教师环境并验证显存
+
+以下命令沿用 Windows 服务器的 CUDA 11.8 PyTorch 构建。首次下载需要联网。教师固定到官方模型提交 `37561816e66b5b9153b1b64c10968c18c1e6f4a0`，推理和训练均在加载时进行 NF4 双重量化。完整权重缓存需要约 55 GB，另留空间给依赖和检查点。可以将 HF_HOME 改到空余空间充足的盘。
+
+```powershell
+conda create -n qwen-teacher python=3.12 pip -y
+conda run --no-capture-output -n qwen-teacher python -m pip install torch==2.7.1+cu118 --index-url https://download.pytorch.org/whl/cu118
+conda run --no-capture-output -n qwen-teacher python -m pip install -r requirements-teacher.txt
+conda run -n qwen-teacher python -m pip check
+$env:HF_HOME = "$PWD/cache/huggingface"
+$env:HF_HUB_OFFLINE = "0"
+conda run --no-capture-output -n qwen-teacher python -u scripts/distill.py preflight
+```
+
+预检只需要教师分词器。检查每轮回答和 EOS 的训练标签，按完整轮次拆分超长样本，单轮超过 1024 时会报错。可用 `--teacher-tokenizer` 指向本地官方分词器。随后下载权重并在最长的训练样本上跑一次真实训练步。下载中断可重复同一条下载命令。
+
+```powershell
+conda run --no-capture-output -n qwen-teacher hf download Qwen/Qwen3.8-27B --revision 37561816e66b5b9153b1b64c10968c18c1e6f4a0 --include "*.json" "*.safetensors" "*.jinja" --max-workers 1
+$env:HF_HUB_OFFLINE = "1"
+nvidia-smi
+conda run --no-capture-output -n qwen-teacher python -u scripts/distill.py probe --allow-windows-training
+```
+
+看到 `One-step probe passed` 后再训练。24 GB 能否容纳 27B 取决于可用显存、量化后实际占用和序列长度。单步通过也需留意后续验证时的显存。显存不足时可下调 `configs/distill.yaml` 中的 max_length 再预检，若模型加载本身就超出显存，可在更大显存机器上完成教师阶段。Linux 使用对应 CUDA 构建并去掉 Windows 开关。
+
+### 2. 训练教师并生成候选
+
+```powershell
+conda run --no-capture-output -n qwen-teacher python -u scripts/distill.py train --allow-windows-training
+conda run --no-capture-output -n qwen-teacher python -u scripts/distill.py generate --limit 300
+```
+
+教师训练只更新语言层 LoRA，默认 rank 8、学习率 2e-5、1 轮，按验证损失导出 `outputs/distill_v1/teacher/best_adapter`。按轮保存，恢复时在 train 后加 `--resume outputs/distill_v1/teacher/checkpoint-实际步数`。生成时关闭思考模式，优先使用 `configs/distill_questions.txt` 和真实训练集开场问题，再补充其他用户消息。每个问题单独生成，已排除与验证问题规范化后相同的输入。私有问题请另存到 data 目录并调整 data.prompts。
+
+在 `outputs/distill_v1/candidates` 检查每个 JSON 的 question、answer、complete。把跑题、缺上下文、风格失真或编造经历的样本加上 `"exclude": true`。自动规则只能筛出部分重复、未完成、控制标记和虚构行为。生成中断可重跑，已存在的候选会保留。可以先用 `generate --base --limit 300` 做未微调对照，结果在 base_candidates。扩大候选数量时提高 limit 或用 0 处理全部候选。正式混合前确定数量，mix 和 generate 使用相同的 limit 及 base 选项。
+
+### 3. 混合数据并训练 4B
+
+```powershell
+$env:HF_HOME = "$PWD/cache/huggingface"
+$env:HF_HUB_OFFLINE = "1"
+conda run --no-capture-output -n qwen-lora python -u scripts/distill.py mix --limit 300
+conda run --no-capture-output -n qwen-lora python -u scripts/train.py --config configs/student.yaml --preflight-only
+conda run --no-capture-output -n qwen-lora python -u scripts/train.py --config configs/student.yaml --allow-windows-training
+```
+
+按样本数约 20% 真实、80% 合成混合，真实数据不足时会重复采样。合成样本为单轮，真实样本保留多轮。只用真实数据验证。检查 `outputs/distill_v1/student/report.json` 的接收数、拒绝原因和源文件指纹。mix 要求全新目录。做其他对照时复制 student.yaml，为 data 的两个文件和 training.output_dir 设置独立路径，再给 mix 传 `--student-config`，训练及聊天传相应的 `--config`。学生从原始 4B 权重训练，默认学习率 1e-5，2 轮。
+
+```powershell
+conda run --no-capture-output -n qwen-lora python -u scripts/chat.py --config configs/student.yaml --system-file configs/virtual_boyfriend.txt --rag-dir .\data\rag_memory_output --rag-answer --rag-show-evidence --context-limit 4096 --diagnostics
+```
+
+用同一组留出问题和相同解码参数比较原有 LoRA 与蒸馏版，检查语气、重复、虚构现实行为和多轮连贯性。用 `/memory` 单独核查检索回答和引用。RAG 仍在聊天阶段检索，生成训练样本时不读取记忆库。
 
 多人共用、暂时不能重启的 Windows GPU 服务器，可直接使用下方“Windows 原生训练”流程；不需要 WSL2。共享 GPU 仍需按课题组约定安排使用时间。
 

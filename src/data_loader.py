@@ -82,7 +82,8 @@ def encode_record(record, tokenizer, max_length=None):
             spans.append((header.end() + len(scaffold), end - 1))  # response + EOS, excluding newline
     encoded = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True, truncation=False)
     ids, offsets = encoded['input_ids'], encoded['offset_mapping']
-    official_ids = tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=False, enable_thinking=False)
+    official_ids = tokenizer.apply_chat_template(messages, tokenize=True, return_dict=False,
+                                                 add_generation_prompt=False, enable_thinking=False)
     if ids != official_ids:
         raise ValueError('Token IDs differ from official chat template')
     if max_length and len(ids) > max_length:
